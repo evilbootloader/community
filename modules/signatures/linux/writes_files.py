@@ -1,8 +1,12 @@
-import logging
+# sandbox_project: rewritten for DRAKVUF's trace (the kernel's side of the
+# calls, Signature.kernel_calls). The original took the file name from an
+# strace-style first argument; DRAKVUF's write names an fd, resolved here
+# through the opens before it (and filetracer's FileName).
 
 from lib.cuckoo.common.abstracts import Signature
+from modules.signatures.drakvuf_utils import FdTable, arg, label, name, ok
 
-log = logging.getLogger(__name__)
+PSEUDO = ("/proc/", "/sys/", "/dev/", "/run/user/")
 
 
 class LinuxWritesFiles(Signature):
@@ -11,53 +15,34 @@ class LinuxWritesFiles(Signature):
     os = "linux"
     severity = 2
     categories = ["evasion"]
-    authors = ["winson0123"]
+    authors = ["winson0123", "sandbox_project"]
     minimum = "1.3"
     evented = True
+    kernel_calls = True
     ttps = []  # MITRE v6,7,8
     mbcs = []
 
-    filter_apinames = set(
-        [
-            "write",
-            "pwrite64",
-            "writev",
-            "pwritev",
-            "pwritev2",
-        ]
-    )
+    WRITES = {"write", "pwrite64", "writev", "pwritev", "pwritev2"}
+    filter_apinames = WRITES | FdTable.APIS
 
     def __init__(self, *args, **kwargs):
         Signature.__init__(self, *args, **kwargs)
-        self.loadctr = 0
-
-    def get_filename(self, call):
-        """Retrieves the filename of read-related API call.
-        @param call: API call object.
-        @return: value of the required argument.
-        """
-        # Check if the call passed to it was cached already.
-        # If not, we can start caching it and store a copy converted to a dict.
-        if call is not self._current_call_cache:
-            self._current_call_cache = call
-            self._current_call_list = [argument["value"] for argument in call["arguments"]]
-
-        # Return the filename from retrieved from the api call.
-        if self._current_call_list:
-            try:
-                log.debug(f"LinuxWritesFiles: self._current_call_list[0] = {self._current_call_list[0]}")
-                return self._current_call_list[0].split(" ")[1][1:-1]
-            except IndexError:
-                return None
-        return None
+        self.fds = FdTable()
+        self.files = set()
 
     def on_call(self, call, process):
-        if call["api"] in self.filter_apinames and call["return"] > "-1":
-            data = {"WriteFile": self.get_filename(call)}
-            if data not in self.data:
-                self.loadctr += 1
-                self.data.append(data)
+        pid = process.get("process_id")
+        self.fds.feed(call, pid)
+        if name(call) not in self.WRITES or not ok(call):
+            return None
+        entry = self.fds.get(pid, arg(call, "fd")) or {}
+        path = entry.get("path") if entry.get("kind") == "file" else None
+        path = path or (arg(call, "FileName") if entry.get("kind") is None else None)
+        if path and isinstance(path, str) and path.startswith("/") and not path.startswith(PSEUDO) and path not in self.files:
+            self.files.add(path)
+            if len(self.files) <= 50:
+                self.data.append({"WriteFile": path, "process": label(process)})
+        return None
 
     def on_complete(self):
-        if self.loadctr > 0:
-            return True
+        return bool(self.files)

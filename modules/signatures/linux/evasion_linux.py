@@ -1,0 +1,691 @@
+# Linux defense evasion, from the kernel's side of DRAKVUF's trace.
+
+import posixpath
+
+from modules.signatures.drakvuf_utils import (
+    HOME, CommandSignature, FdTable, KernelSignature, PathSignature, LINUX_REBOOT_CMD, LINUX_REBOOT_MAGIC1,
+    MS_BIND, TIOCSTI, UNLINK_SERVICES, UTIME_SERVICES, WDIOC, any_match, arg, base, compile_all, exec_info,
+    label, name, ok, path_of, s32, to_int, u32,
+)
+
+# Names a process takes to pass for something else: kernel threads, and the
+# daemons every system runs.
+_DAEMON_NAMES = compile_all((
+    r"^\[.*\]$", r"^(?:kworker|kthreadd|ksoftirqd|kswapd\d*|migration|rcu_\w+|watchdog|jbd2|kauditd|khugepaged|"
+    r"kdevtmpfs|irq/\S+|cpuhp|scsi_eh_\d+|writeback|kblockd|ext4-rsv-conver)\b",
+    r"^(?:sshd|systemd|systemd-\w+|init|cron|crond|atd|rsyslogd|syslogd|dbus-daemon|udevd|agetty|getty|login|"
+    r"bash|sh|-bash|nginx|httpd|apache2|mysqld|postgres|php-fpm|dhclient|NetworkManager|polkitd|snapd|"
+    r"accounts-daemon|gvfsd|pulseaudio|pipewire|Xorg|gnome-shell|top|ps|sleep)(?:[:\s].*)?$",
+))
+
+
+class ProcessNameChange(KernelSignature):
+    """prctl(PR_SET_NAME) names the thread, which ps shows; PR_SET_MM moves
+    the argument area or /proc/self/exe's target, so the command line and
+    the image a process shows are others than it ran with."""
+
+    name = "linux_process_name_change"
+    description = "Changes how the process appears to ps and /proc (its name, command line or executable link)"
+    severity = 1
+    categories = ["stealth"]
+    ttps = ["T1036", "T1036.004"]
+    filter_apinames = {"prctl"} | FdTable.APIS | {"write", "pwrite64"}
+    # PR_SET_MM's sub-options that rewrite what /proc shows
+    _MM = {8: "PR_SET_MM_ARG_START", 9: "PR_SET_MM_ARG_END", 10: "PR_SET_MM_ENV_START",
+           11: "PR_SET_MM_ENV_END", 13: "PR_SET_MM_EXE_FILE", 14: "PR_SET_MM_MAP"}
+
+    def __init__(self, *args, **kwargs):
+        KernelSignature.__init__(self, *args, **kwargs)
+        self.fds = FdTable()
+        self.strong = False
+
+    def on_call(self, call, process):
+        pid = process.get("process_id")
+        self.fds.feed(call, pid)
+        service = name(call)
+        if service == "prctl" and ok(call):
+            option = str(arg(call, "option") or "")
+            if option == "PR_SET_NAME":
+                self.hit({"prctl": option, "process": label(process)})
+            elif option == "PR_SET_MM":
+                sub = self._MM.get(u32(arg(call, "arg2")))
+                if sub:
+                    # ARG_START/ARG_END is also how systemd renames the
+                    # processes it forks; the executable link is not.
+                    if sub == "PR_SET_MM_EXE_FILE":
+                        self.strong = True
+                    else:
+                        self.severity = max(self.severity, 2)
+                    self.hit({"prctl": "PR_SET_MM " + sub, "process": label(process)})
+        elif service in ("write", "pwrite64") and ok(call):
+            entry = self.fds.get(pid, arg(call, "fd")) or {}
+            path = entry.get("path") or ""
+            if path.startswith(("/proc/self/", "/proc/thread-self/", "/proc/{}/".format(pid))) and \
+                    path.endswith(("/comm", "/cmdline")):
+                self.hit({"file": path, "process": label(process)})
+        return None
+
+    def on_complete(self):
+        if self.strong:
+            self.severity = 3
+        return bool(self.hits())
+
+
+class Argv0Spoofing(KernelSignature):
+    """An exec whose argv[0] is not the program run -- the name ps shows is
+    then whatever the caller chose -- or a re-exec of /proc/self/exe.
+    Multi-call binaries (busybox), login shells (`-bash`) and versioned
+    names (`python3` for python3.11) are not spoofing."""
+
+    name = "linux_argv0_spoofing"
+    description = "Starts a program under a name other than its own (argv[0]), to pass for another process"
+    severity = 2
+    categories = ["stealth"]
+    ttps = ["T1036", "T1036.005"]
+    filter_apinames = {"do_execveat_common"}
+    _MULTICALL = frozenset(("busybox", "toybox", "toolbox", "coreutils", "bash", "dash", "sh", "kmod", "snap", "snapd",
+                            "systemctl", "udevadm", "ld-linux-x86-64.so.2", "vi", "vim", "x86_64-linux-gnu-gcc"))
+
+    def __init__(self, *args, **kwargs):
+        KernelSignature.__init__(self, *args, **kwargs)
+        self.strong = False
+
+    def on_call(self, call, process):
+        info = exec_info(call)
+        if not info or not info["cmdline"]:
+            return None
+        image = base(info["image"])
+        argv0 = info["cmdline"].split(" ", 1)[0]
+        shown = posixpath.basename(argv0).lstrip("-")
+        if info["image"].startswith("/proc/self/exe") or info["image"].startswith("/proc/{}/exe".format(process.get("process_id"))):
+            self.hit({"exec": info["image"], "argv0": argv0, "process": label(process)})
+            return None
+        if not shown or not image or image in self._MULTICALL:
+            return None
+        if shown == image or shown.startswith(image) or image.startswith(shown):
+            return None
+        if any_match(_DAEMON_NAMES, argv0) or argv0.startswith("["):
+            self.strong = True
+        self.hit({"image": info["image"], "argv0": argv0, "process": label(process)})
+        return None
+
+    def on_complete(self):
+        if self.strong:
+            self.severity = 3
+        return bool(self.hits())
+
+
+class SelfDeletion(KernelSignature):
+    """unlink/unlinkat of the image a sample process runs from, or `rm` of
+    it: the binary disappears while the process lives on."""
+
+    name = "linux_self_deletion"
+    description = "Deletes its own executable after starting"
+    severity = 2
+    categories = ["stealth"]
+    ttps = ["T1070", "T1070.004"]
+    filter_apinames = set(UNLINK_SERVICES) | {"do_execveat_common", "chdir", "kernel_clone"}
+
+    def __init__(self, *args, **kwargs):
+        KernelSignature.__init__(self, *args, **kwargs)
+        self.fds = FdTable()
+        self.images = set()
+
+    def on_call(self, call, process):
+        pid = process.get("process_id")
+        self.fds.feed(call, pid)
+        info = exec_info(call)
+        if info is not None:
+            if info["image"]:
+                self.images.add(info["image"])
+            words = info["cmdline"].split()
+            if words and base(words[0]) in ("rm", "shred", "unlink"):
+                for word in words[1:]:
+                    if word in self.images:
+                        self.hit({"deleted": word, "command": info["cmdline"], "process": label(process)})
+            return None
+        if process.get("module_path"):
+            self.images.add(process["module_path"])
+        if name(call) in UNLINK_SERVICES and ok(call):
+            path = path_of(call, self.fds.cwd.get(pid))
+            if path in self.images:
+                self.hit({"deleted": path, "process": label(process)})
+        return None
+
+
+class Timestomp(KernelSignature):
+    """utime/utimes/utimensat/futimesat with times given (a NULL `times`
+    is "now", which every touch does), or touch with a date or reference."""
+
+    name = "linux_timestomp"
+    description = "Sets a file's timestamps to chosen values (timestomping)"
+    severity = 2
+    categories = ["stealth"]
+    ttps = ["T1070", "T1070.006"]
+    filter_apinames = set(UTIME_SERVICES) | {"do_execveat_common", "chdir", "kernel_clone"}
+    _COMMANDS = compile_all((r"(?:^|[/\s])touch\s+(?:\S+\s+)*(?:-[acm]*[rdt]\b|--reference|--date|-[acm]*\s*-d)",))
+    # Programs that set times to preserve them: copies, archives, package
+    # managers, browsers unpacking add-ons.
+    _PRESERVERS = frozenset(("cp", "mv", "install", "rsync", "tar", "bsdtar", "unzip", "7z", "7za", "cpio", "gzip",
+                             "gunzip", "xz", "zstd", "bzip2", "dpkg", "rpm", "apt", "snapd", "firefox", "chrome",
+                             "chromium", "touch", "wget", "curl", "pip", "pip3", "python3"))
+
+    def __init__(self, *args, **kwargs):
+        KernelSignature.__init__(self, *args, **kwargs)
+        self.fds = FdTable()
+
+    def on_call(self, call, process):
+        pid = process.get("process_id")
+        self.fds.feed(call, pid)
+        info = exec_info(call)
+        if info is not None:
+            if any_match(self._COMMANDS, info["cmdline"]):
+                self.hit({"command": info["cmdline"], "process": label(process)})
+            return None
+        if name(call) in UTIME_SERVICES and ok(call) and to_int(arg(call, "times")) not in (0, None) \
+                and process.get("process_name") not in self._PRESERVERS:
+            self.hit({"file": path_of(call, self.fds.cwd.get(pid)), "process": label(process)})
+        return None
+
+
+class LogTampering(PathSignature):
+    """Logs truncated, deleted or renamed away, and the login records
+    (utmp, wtmp, btmp, lastlog) written, which is how log cleaners remove
+    single entries. A process appending to a log file of its own is not
+    this."""
+
+    name = "linux_log_tampering"
+    description = "Deletes, truncates or rewrites system logs or login records"
+    severity = 3
+    categories = ["stealth"]
+    ttps = ["T1070", "T1070.002"]
+    kinds = ("truncate", "delete", "write")
+    paths = (r"^/var/log/", r"^/var/adm/", r"^/(?:var/)?run/utmp$")
+    commands = (r"journalctl\s+.*--(?:vacuum-(?:size|time|files)|rotate)", r"(?:shred|wipe|srm)\s+.*/var/log/",
+                r"(?:rm|unlink)\s+(?:-\S+\s+)*.*/var/log/", r"logrotate\s+-f", r"utmpdump\s+-r",
+                r"(?:auditctl\s+-D|service\s+rsyslog\s+stop|systemctl\s+stop\s+(?:rsyslog|systemd-journald|syslog))")
+    _LOGIN_RECORDS = compile_all((r"^/var/(?:log|run)/(?:wtmp|btmp|lastlog|faillog|utmp)$", r"^/run/utmp$"))
+
+    def wanted(self, path, kind, call, process):
+        if not PathSignature.wanted(self, path, kind, call, process):
+            return False
+        return kind != "write" or any_match(self._LOGIN_RECORDS, path) is not None
+
+
+class KernelLogClear(CommandSignature):
+    """syslog(2) READ_CLEAR (4) or CLEAR (5) empties the kernel ring buffer;
+    CONSOLE_OFF (6) silences it."""
+
+    name = "linux_kernel_log_clear"
+    description = "Clears or silences the kernel log ring buffer"
+    severity = 2
+    categories = ["stealth"]
+    ttps = ["T1070", "T1070.002"]
+    commands = (r"dmesg\s+(?:-\S*[cC]\b|--clear|--read-clear|-D|--console-off)",)
+
+    def __init__(self, *args, **kwargs):
+        CommandSignature.__init__(self, *args, **kwargs)
+        self.filter_apinames = self.filter_apinames | {"syslog"}
+
+    def on_call(self, call, process):
+        if name(call) == "syslog":
+            kind = s32(arg(call, "type"))
+            if kind in (4, 5, 6) and ok(call):
+                self.hit({"syslog": {4: "READ_CLEAR", 5: "CLEAR", 6: "CONSOLE_OFF"}[kind], "process": label(process)})
+            return None
+        return CommandSignature.on_call(self, call, process)
+
+
+class ShellHistoryTampering(PathSignature):
+    name = "linux_shell_history_tampering"
+    description = "Deletes, truncates or redirects shell history, or turns it off"
+    severity = 2
+    categories = ["stealth"]
+    ttps = ["T1070", "T1070.003"]
+    kinds = ("truncate", "delete", "write")
+    paths = (r"/\.(?:bash|zsh|sh|ksh|ash|mksh|python|mysql|psql|sqlite|node_repl|rediscli)_history$",
+             r"/\.(?:zhistory|history|lesshst|viminfo)$", r"/\.local/share/fish/fish_history$")
+    commands = (r"history\s+-[cw]", r"unset\s+HISTFILE", r"HISTFILE=/dev/null", r"HISTSIZE=0", r"HISTFILESIZE=0",
+                r"set\s+\+o\s+history", r"ln\s+-s\S*\s+/dev/null\s+\S*history",
+                r"(?:rm|shred|unlink|truncate)\s+.*_history")
+
+    def wanted(self, path, kind, call, process):
+        if not PathSignature.wanted(self, path, kind, call, process):
+            return False
+        # A shell appends to its own history; rewriting it or linking one in
+        # place (to /dev/null) is the tampering.
+        return kind != "write" or name(call) in ("rename", "renameat", "renameat2", "link", "linkat",
+                                                 "symlink", "symlinkat")
+
+
+class FilelessExecution(KernelSignature):
+    """A program run from memory: an exec of a memfd (`/memfd:name`,
+    /proc/self/fd/N, /dev/fd/N), or execveat after memfd_create -- nothing
+    of it is ever on disk."""
+
+    name = "linux_fileless_execution"
+    description = "Runs a program from memory (memfd_create and exec of the file descriptor)"
+    severity = 3
+    categories = ["stealth", "injection"]
+    ttps = ["T1620", "T1106", "T1027"]
+    filter_apinames = {"memfd_create", "execveat", "do_execveat_common"}
+    _MEMORY_IMAGE = compile_all((r"^/?memfd:", r"\(deleted\)$"))
+
+    def __init__(self, *args, **kwargs):
+        KernelSignature.__init__(self, *args, **kwargs)
+        self.memfd = {}
+
+    def on_call(self, call, process):
+        pid = process.get("process_id")
+        service = name(call)
+        if service == "memfd_create" and ok(call):
+            self.memfd[pid] = str(arg(call, "name") or "")
+        elif service == "execveat" and pid in self.memfd:
+            self.hit({"memfd": self.memfd[pid], "exec": "execveat", "process": label(process)})
+        else:
+            info = exec_info(call)
+            # ImagePathName is the file the fd was: /memfd:x (deleted) for a
+            # memfd; a disk file run through /proc/self/fd/N (snap-confine's
+            # fexecve) names itself there.
+            image = (info["image"] or info["filename"]) if info else ""
+            if image and any_match(self._MEMORY_IMAGE, image) and not image.startswith("/proc/"):
+                self.hit({"exec": info["image"] or info["filename"], "command": info["cmdline"], "process": label(process)})
+        return None
+
+
+class ExecutionFromUnusualPath(KernelSignature):
+    """A program run from a world-writable or temporary directory, from
+    under /dev or /boot, or from a hidden directory."""
+
+    name = "linux_execution_from_unusual_path"
+    description = "Runs a program from a temporary, world-writable or hidden location"
+    severity = 2
+    categories = ["stealth", "execution"]
+    ttps = ["T1036", "T1564", "T1564.001"]
+    filter_apinames = {"do_execveat_common"}
+    _PATHS = compile_all((r"^/(?:tmp|var/tmp|dev/shm|run/shm|var/lock|run/lock|dev|boot|var/run|run/user/\d+|"
+                          r"var/crash|var/mail|var/spool/mail|var/www|var/backups)/", r"/\.[^/]+/", r"/\.\.\.?[^/]*/"))
+
+    def on_call(self, call, process):
+        info = exec_info(call)
+        if info and any_match(self._PATHS, info["image"]):
+            if "/." in info["image"]:
+                self.severity = 3
+            self.hit({"image": info["image"], "command": info["cmdline"], "process": label(process)})
+        return None
+
+
+class HiddenArtifacts(PathSignature):
+    """Dot-named files or directories created where software does not keep
+    any: temporary directories and system directories (a home directory's
+    dotfiles are just configuration). Names of only dots and spaces --
+    `...`, `. `, `.. ` -- are the old rootkit trick and count anywhere."""
+
+    name = "linux_hidden_artifacts"
+    description = "Creates hidden files or directories in temporary or system locations"
+    severity = 2
+    categories = ["stealth"]
+    ttps = ["T1564", "T1564.001"]
+    kinds = ("write",)
+    paths = (r"^/(?:tmp|var/tmp|dev/shm|run/shm|usr|etc|lib|lib64|bin|sbin|opt|var|boot|dev|mnt|srv)/(?:.*/)?\.[^/.][^/]*$",
+             r"/[. ]*\.\.[. ]*(?:/|$)", r"/\.\s+(?:/|$)", r"/\.\.\s+(?:/|$)")
+    # What desktops and toolkits keep there under dot-names.
+    _ORDINARY = compile_all((r"/\.(?:X\d+-lock|X11-unix|ICE-unix|font-unix|XIM-unix|Test-unix|xfsm-ICE-\w+|"
+                             r"com\.google\.Chrome\.\w+|org\.chromium\.Chromium\.\w+|mount_\w+|s\.PGSQL\.\d+.*|"
+                             r"lock|keep|gitkeep|placeholder|pwd\.lock|snapshots|ldconfig|updated|uuid|parentlock|"
+                             r"build-id|debug|dpkg-\w+|nfs\w+)$", r"/\.cache/", r"/\.pip/"))
+
+    def wanted(self, path, kind, call, process):
+        return PathSignature.wanted(self, path, kind, call, process) and not any_match(self._ORDINARY, path)
+
+
+class DisableSecurityTools(PathSignature):
+    name = "linux_disable_security_tools"
+    description = "Disables or removes security tooling (SELinux, AppArmor, auditd, an EDR or monitoring agent)"
+    severity = 3
+    categories = ["stealth", "anti-av"]
+    ttps = ["T1562", "T1562.001"]
+    kinds = ("write", "delete")
+    paths = (r"^/sys/fs/selinux/enforce$", r"^/etc/selinux/config$", r"^/sys/kernel/security/apparmor/\.(?:remove|replace|load)$",
+             r"^/etc/apparmor\.d/disable/", r"^/etc/audit/(?:audit\.rules|auditd\.conf|rules\.d/)",
+             r"^/opt/(?:CrowdStrike|carbonblack|sentinelone|SentinelOne|microsoft/mdatp|sophos-spl|eset|kaspersky|"
+             r"Symantec|McAfee|traps|cortex|ds_agent|Tanium|qualys|rapid7|nessus_agent|cylance|bitdefender|osquery|"
+             r"wazuh|threatstack|lacework|sysdig|cybereason|fireeye|trendmicro|f-secure|drweb|elastic)/",
+             r"^/var/ossec/", r"^/etc/(?:falco|osquery|ossec|wazuh)/")
+    commands = (r"setenforce\s+(?:0|permissive)", r"(?:aa-teardown|aa-disable|aa-complain)\b", r"apparmor_parser\s+-R",
+                r"auditctl\s+(?:-e\s*0|-D)",
+                r"(?:systemctl|service|rc-service|/etc/init\.d/)\s*(?:\S+\s+)*(?:stop|disable|mask|kill)\s+.*"
+                r"(?:apparmor|auditd|selinux|falco|osquery|wazuh|ossec|falcon|crowdstrike|cbagent|sentinel|mdatp|"
+                r"sophos|eset|kesl|klnagent|ds_agent|bdsec|clamav|clamd|rkhunter|aide|tripwire|sysdig|tracee|"
+                r"elastic-agent|auditbeat|filebeat|splunk|qualys|nessus|ir_agent|cybereason|taniumclient)",
+                r"(?:pkill|killall)\s+(?:-\S+\s+)*.*(?:falcon|osquery|wazuh|auditd|sentinel|mdatp|clamd|sysdig)",
+                r"(?:apt(?:-get)?|yum|dnf|rpm|dpkg)\s+.*(?:remove|purge|erase|-e|-r)\s+.*"
+                r"(?:apparmor|auditd|falco|osquery|wazuh|ossec|falcon|clamav|rkhunter|aide)")
+
+
+class CloudAgentRemoval(PathSignature):
+    """The cloud providers' host agents that miners and cloud worms
+    (TeamTNT, Kinsing, WatchDog, 8220, Rocke) uninstall first: Alibaba's
+    Aegis (AliYunDun), Tencent's YunJing/stargate, Huawei's HostGuard,
+    Baidu's BCM agent, the cloud monitors."""
+
+    name = "linux_cloud_agent_removal"
+    description = "Removes or stops a cloud provider's host security or monitoring agent"
+    severity = 3
+    categories = ["stealth", "anti-av"]
+    ttps = ["T1562", "T1562.001"]
+    kinds = ("delete", "write")
+    paths = (r"^/usr/local/(?:aegis|qcloud|cloudmonitor|share/aliyun-assist|yunjing|hostguard|uniagent|bcm-agent)/",
+             r"^/etc/init\.d/(?:aegis|agentwatch|aliyun-service|cloudmonitor|qcloud|YDService|hostguard)",
+             r"^/usr/sbin/aliyun-service$", r"^/etc/systemd/system/(?:aliyun|aegis|cloudmonitor|tat_agent|YDService)")
+    commands = (r"(?:uninstall|quartz_uninstall|aegis_uninstall)\S*\.sh", r"/usr/local/aegis/", r"/usr/local/qcloud/",
+                r"(?:pkill|killall|kill)\s+.*(?:aegis|AliYunDun|aliyun|YunJing|YDService|barad_agent|sgagent|"
+                r"hostguard|cloudmonitor|CmsGoAgent|bcm-agent|tat_agent)",
+                r"(?:systemctl|service)\s+(?:stop|disable)\s+(?:aegis|aliyun|cloudmonitor|tat_agent|YDService)")
+
+
+class FirewallTampering(CommandSignature):
+    name = "linux_firewall_tampering"
+    description = "Flushes, disables or opens up the host firewall"
+    severity = 2
+    categories = ["stealth"]
+    ttps = ["T1562", "T1562.004"]
+    commands = (r"(?:ip6?tables|iptables-legacy|iptables-nft)\s+(?:-t\s+\S+\s+)?(?:-F|--flush|-X|--delete-chain|"
+                r"-P\s+(?:INPUT|OUTPUT|FORWARD)\s+ACCEPT)",
+                r"(?:ip6?tables)\s+.*-[IA]\s+INPUT\s+.*-j\s+ACCEPT", r"ufw\s+(?:disable|allow|--force\s+disable)",
+                r"nft\s+(?:flush\s+ruleset|delete\s+table|flush\s+table)", r"firewall-cmd\s+.*--(?:add-port|panic-off|set-default-zone=trusted)",
+                r"(?:systemctl|service)\s+(?:stop|disable|mask)\s+(?:firewalld|ufw|iptables|nftables)")
+
+
+class KernelTunableTampering(PathSignature):
+    """Writes to kernel settings that guard against exploitation,
+    debugging and crashes, or the files that set them at boot."""
+
+    name = "linux_kernel_tunable_tampering"
+    description = "Changes security-relevant kernel settings (ASLR, ptrace scope, kernel pointer exposure, watchdogs)"
+    severity = 2
+    categories = ["stealth"]
+    ttps = ["T1562", "T1562.001"]
+    kinds = ("write",)
+    paths = (r"^/proc/sys/kernel/(?:randomize_va_space|kptr_restrict|dmesg_restrict|yama/ptrace_scope|perf_event_paranoid|"
+             r"unprivileged_bpf_disabled|unprivileged_userns_clone|sysrq|nmi_watchdog|watchdog|soft_watchdog|"
+             r"panic\w*|modules_disabled|kexec_load_disabled|ftrace_enabled|io_uring_disabled)$",
+             r"^/proc/sys/fs/(?:suid_dumpable|protected_\w+)$", r"^/proc/sys/vm/mmap_min_addr$",
+             r"^/proc/sys/net/ipv4/(?:ip_forward|conf/[^/]+/(?:rp_filter|accept_redirects|send_redirects|accept_source_route))$",
+             r"^/proc/sys/user/max_user_namespaces$", r"^/etc/sysctl\.conf$", r"^/etc/sysctl\.d/")
+    commands = (r"sysctl\s+(?:-w\s+)?(?:kernel\.(?:randomize_va_space|kptr_restrict|dmesg_restrict|yama\.ptrace_scope|"
+                r"perf_event_paranoid|unprivileged_bpf_disabled|sysrq|nmi_watchdog|watchdog)|fs\.suid_dumpable|"
+                r"vm\.mmap_min_addr|net\.ipv4\.ip_forward)\s*=", r"setarch\s+.*(?:-R|--addr-no-randomize)")
+
+
+class CtrlAltDelDisabled(KernelSignature):
+    name = "linux_ctrl_alt_del_disabled"
+    description = "Disables Ctrl-Alt-Del rebooting with reboot(2), as IoT bots do so the device stays up"
+    severity = 2
+    categories = ["stealth", "bot"]
+    ttps = ["T1562"]
+    filter_apinames = {"reboot"}
+
+    def on_call(self, call, process):
+        if u32(arg(call, "magic")) == LINUX_REBOOT_MAGIC1 and u32(arg(call, "cmd")) == 0 and ok(call):
+            self.hit({"reboot": "LINUX_REBOOT_CMD_CAD_OFF", "process": label(process)})
+        return None
+
+
+class WatchdogTampering(KernelSignature):
+    """Opening a watchdog device arms it; WDIOC_SETOPTIONS can disarm it.
+    IoT bots (Mirai and its descendants) hold it so the device is never
+    rebooted by it."""
+
+    name = "linux_watchdog_tampering"
+    description = "Opens and controls the hardware watchdog"
+    severity = 2
+    categories = ["stealth", "bot"]
+    ttps = ["T1562"]
+    filter_apinames = FdTable.APIS | {"ioctl", "write"}
+    _DEVICES = compile_all((r"^/dev/(?:watchdog\d*|misc/watchdog|FTWDT101_watchdog|FTWDT101\\ watchdog)$",))
+
+    def __init__(self, *args, **kwargs):
+        KernelSignature.__init__(self, *args, **kwargs)
+        self.fds = FdTable()
+
+    def on_call(self, call, process):
+        pid = process.get("process_id")
+        self.fds.feed(call, pid)
+        service = name(call)
+        if service in ("open", "openat", "openat2") and ok(call):
+            path = path_of(call, self.fds.cwd.get(pid))
+            if any_match(self._DEVICES, path):
+                self.hit({"device": path, "process": label(process)})
+        elif service == "ioctl" and u32(arg(call, "request")) in WDIOC:
+            entry = self.fds.get(pid, arg(call, "fd")) or {}
+            self.hit({"device": entry.get("path") or "fd " + str(arg(call, "fd")),
+                      "ioctl": hex(u32(arg(call, "request"))), "process": label(process)})
+        return None
+
+
+class OomKillerEvasion(KernelSignature):
+    """oom_score_adj/oom_adj written for itself, or its priority raised: the
+    process makes itself the last one the kernel kills and the first one it
+    schedules."""
+
+    name = "linux_oom_killer_evasion"
+    description = "Protects itself from the out-of-memory killer or raises its own scheduling priority"
+    severity = 1
+    categories = ["stealth"]
+    ttps = ["T1562"]
+    filter_apinames = {"setpriority", "do_execveat_common"} | FdTable.APIS
+    _PATH = compile_all((r"^/proc/(?:self|thread-self)/(?:task/\d+/)?oom_(?:score_)?adj$",))
+    _COMMANDS = compile_all((r"renice\s+(?:-n\s+)?-\d+", r"nice\s+-n\s*-\d+", r"choom\s+.*-n\s+-\d+"))
+
+    def __init__(self, *args, **kwargs):
+        KernelSignature.__init__(self, *args, **kwargs)
+        self.fds = FdTable()
+
+    def on_call(self, call, process):
+        pid = process.get("process_id")
+        self.fds.feed(call, pid)
+        service = name(call)
+        if service in ("open", "openat") and ok(call):
+            path = path_of(call, self.fds.cwd.get(pid))
+            own = path and path.startswith("/proc/{}/".format(pid)) and path.endswith(("/oom_score_adj", "/oom_adj"))
+            if (own or any_match(self._PATH, path)) and (to_int(arg(call, "flags")) or 0) & 0o3:
+                self.hit({"file": path, "process": label(process)})
+        elif service == "setpriority" and ok(call):
+            prio = s32(arg(call, "prio"))
+            if prio is not None and prio < 0:
+                self.hit({"setpriority": prio, "process": label(process)})
+        else:
+            info = exec_info(call)
+            if info and any_match(self._COMMANDS, info["cmdline"]):
+                self.hit({"command": info["cmdline"], "process": label(process)})
+        return None
+
+
+class AntiDump(KernelSignature):
+    name = "linux_antidump"
+    description = "Makes itself non-dumpable (prctl PR_SET_DUMPABLE 0): no core dumps, no ptrace attach by its user"
+    severity = 2
+    categories = ["anti-debug"]
+    ttps = ["T1622"]
+    filter_apinames = {"prctl"}
+
+    def on_call(self, call, process):
+        if str(arg(call, "option")) == "PR_SET_DUMPABLE" and to_int(arg(call, "arg2")) == 0 and ok(call):
+            self.hit({"prctl": "PR_SET_DUMPABLE 0", "process": label(process)})
+        return None
+
+
+class AslrDisabled(KernelSignature):
+    """personality(ADDR_NO_RANDOMIZE), which packers and exploits re-exec
+    themselves under for fixed addresses; 0xffffffff only queries."""
+
+    name = "linux_aslr_disabled"
+    description = "Turns off address space layout randomization for itself (personality ADDR_NO_RANDOMIZE)"
+    severity = 2
+    categories = ["stealth"]
+    ttps = ["T1562", "T1562.001"]
+    filter_apinames = {"personality"}
+
+    def on_call(self, call, process):
+        persona = u32(arg(call, "persona"))
+        if persona is not None and persona != 0xFFFFFFFF and persona & 0x0040000:
+            self.hit({"personality": hex(persona), "process": label(process)})
+        return None
+
+
+class SyscallInterception(KernelSignature):
+    """Ways a process takes over its own system calls or the time stamp
+    counter: syscall user dispatch (its syscalls outside a region trap to
+    a handler of its own), seccomp filters of its own (which can also deny
+    ptrace and kill to an analyst), and PR_SET_TSC (RDTSC faults, so it
+    can tell how it is timed)."""
+
+    name = "linux_syscall_interception"
+    description = "Intercepts or restricts its own system calls or the timestamp counter (syscall user dispatch, seccomp, PR_SET_TSC)"
+    severity = 2
+    categories = ["anti-debug", "stealth"]
+    ttps = ["T1622", "T1497", "T1497.003"]
+    filter_apinames = {"prctl", "seccomp"}
+    strong = False
+
+    def on_call(self, call, process):
+        if not ok(call):
+            return None
+        if name(call) == "seccomp":
+            if u32(arg(call, "operation")) == 1:       # SECCOMP_SET_MODE_FILTER
+                self.hit({"seccomp": "SECCOMP_SET_MODE_FILTER", "process": label(process)})
+            return None
+        option = str(arg(call, "option") or "")
+        if option == "PR_SET_SECCOMP":
+            self.hit({"prctl": option, "process": label(process)})
+        elif option in ("PR_SET_SYSCALL_USER_DISPATCH", "PR_SET_TSC"):
+            if option == "PR_SET_SYSCALL_USER_DISPATCH" and to_int(arg(call, "arg2")) == 0:
+                return None     # PR_SYS_DISPATCH_OFF
+            self.strong = True
+            self.hit({"prctl": option, "process": label(process)})
+        return None
+
+    def on_complete(self):
+        # A seccomp filter of its own is what sandboxed programs (browsers,
+        # systemd services) all do; it stays at 1 without the others.
+        if not self.strong:
+            self.severity = 1
+        return bool(self.hits())
+
+
+class RwxMemory(KernelSignature):
+    """Anonymous memory mapped or reprotected writable and executable at
+    once, where unpacked or injected code goes. JIT runtimes do this too."""
+
+    name = "linux_rwx_memory"
+    description = "Allocates or reprotects memory as writable and executable"
+    severity = 2
+    categories = ["allocation", "injection"]
+    ttps = ["T1027", "T1620"]
+    filter_apinames = {"mmap", "mprotect", "pkey_mprotect"}
+
+    def on_call(self, call, process):
+        prot = str(arg(call, "prot") or "")
+        if "PROT_WRITE" in prot and "PROT_EXEC" in prot and ok(call):
+            if name(call) == "mmap" and "MAP_ANONYMOUS" not in str(arg(call, "flags") or ""):
+                return None
+            self.hit({name(call): prot, "process": label(process)})
+        return None
+
+
+class ExecutableMappingFromTemp(KernelSignature):
+    """mmap(PROT_EXEC) of a file the process opened from a temporary or
+    hidden place, or of a memfd: a library or code loaded from there,
+    whatever loaded it (ld.so, dlopen, a loader of the sample's own)."""
+
+    name = "linux_executable_mapping_from_temp"
+    description = "Maps code from a file in a temporary or hidden location, or from a memory file, as executable"
+    severity = 2
+    categories = ["stealth", "injection"]
+    ttps = ["T1129", "T1620", "T1574", "T1574.006"]
+    filter_apinames = FdTable.APIS | {"mmap"}
+    _PATHS = compile_all((r"^/(?:tmp|var/tmp|dev/shm|run/shm|run/user/\d+)/", r"^memfd:",
+                          r"^/(?:usr|etc|lib|lib64|opt|var|boot)/(?:.*/)?\.[^/]+/"))
+
+    def __init__(self, *args, **kwargs):
+        KernelSignature.__init__(self, *args, **kwargs)
+        self.fds = FdTable()
+
+    def on_call(self, call, process):
+        pid = process.get("process_id")
+        self.fds.feed(call, pid)
+        if name(call) != "mmap" or "PROT_EXEC" not in str(arg(call, "prot") or "") or not ok(call):
+            return None
+        entry = self.fds.get(pid, arg(call, "fd")) or {}
+        path = entry.get("path") or ""
+        if any_match(self._PATHS, path):
+            if path.startswith("memfd:"):
+                self.severity = 3
+            self.hit({"mapped": path, "process": label(process)})
+        return None
+
+
+class ProcessHidingBindMount(KernelSignature):
+    """A bind mount over /proc/<pid> hides that process from ps and every
+    /proc reader; remounting /proc with hidepid hides all but one's own."""
+
+    name = "linux_process_hiding_mount"
+    description = "Hides processes by mounting over /proc/<pid> or remounting /proc with hidepid"
+    severity = 3
+    confidence = 80
+    categories = ["stealth", "rootkit"]
+    ttps = ["T1564", "T1564.013"]
+    filter_apinames = {"mount", "do_execveat_common"}
+    _TARGET = compile_all((r"^/proc/\d+/?$",))
+    _COMMANDS = compile_all((r"mount\s+(?:.*\s)?(?:--bind|-o\s*\S*bind|--rbind)\s+\S+\s+/proc/\d+",
+                             r"mount\s+.*-o\s*\S*hidepid=", r"mount\s+.*remount.*hidepid"))
+
+    def on_call(self, call, process):
+        info = exec_info(call)
+        if info is not None:
+            if any_match(self._COMMANDS, info["cmdline"]):
+                self.hit({"command": info["cmdline"], "process": label(process)})
+            return None
+        target = str(arg(call, "target") or "")
+        flags = to_int(arg(call, "mountflags")) or 0
+        if any_match(self._TARGET, target) or (target.rstrip("/") == "/proc" and flags & MS_BIND == 0 and flags & 0x20):
+            self.hit({"mount": "{} on {}".format(arg(call, "source"), target), "flags": hex(flags),
+                      "process": label(process)})
+        return None
+
+
+class TtyInjection(KernelSignature):
+    """TIOCSTI pushes characters into a terminal's input as if typed: a
+    command run in someone else's shell."""
+
+    name = "linux_tty_injection"
+    description = "Injects keystrokes into a terminal (TIOCSTI)"
+    severity = 3
+    categories = ["injection", "execution"]
+    ttps = ["T1059", "T1055"]
+    filter_apinames = {"ioctl"}
+
+    def on_call(self, call, process):
+        if u32(arg(call, "request")) == TIOCSTI:
+            self.hit({"ioctl": "TIOCSTI", "process": label(process)})
+        return None
+
+
+class IoUringUsage(KernelSignature):
+    """io_uring performs file and network I/O without a system call per
+    operation, out of sight of syscall tracing ("Curing", 2025).
+    DRAKVUF's x64 syscall table stops at statx (332), so this needs it to
+    trace io_uring_setup (425) and io_uring_enter (426)."""
+
+    name = "linux_io_uring_usage"
+    description = "Uses io_uring, which performs I/O without system calls a monitor would see"
+    severity = 2
+    categories = ["stealth"]
+    ttps = ["T1562", "T1562.001", "T1106"]
+    filter_apinames = {"io_uring_setup", "io_uring_enter", "io_uring_register"}
+
+    def on_call(self, call, process):
+        self.hit({"syscall": name(call), "process": label(process)})
+        return None
+

@@ -1,8 +1,9 @@
-import logging
+# sandbox_project: rewritten for DRAKVUF's trace (the kernel's side of the
+# calls, Signature.kernel_calls). The original read CAPE's strace analyzer's
+# argument names and compared return values as strings ("0").
 
 from lib.cuckoo.common.abstracts import Signature
-
-log = logging.getLogger(__name__)
+from modules.signatures.drakvuf_utils import FdTable, OPEN_SERVICES, O_CREAT, O_TRUNC, arg, label, name, ok, path_of, to_int
 
 
 class LinuxDeletesFiles(Signature):
@@ -11,75 +12,45 @@ class LinuxDeletesFiles(Signature):
     os = "linux"
     severity = 3
     categories = ["persistence", "stealth"]
-    authors = ["winson0123"]
+    authors = ["winson0123", "sandbox_project"]
     minimum = "1.3"
     evented = True
+    kernel_calls = True
     ttps = ["T1107"]  # MITRE v6
     ttps += ["T1070", "T1070.004"]  # MITRE v7,8
     mbcs = ["OB0006", "F0007"]
     mbcs += ["OC0001", "C0047"]  # micro-behaviour
 
-    filter_apinames = set(
-        [
-            "truncate",
-            "ftruncate",
-            "open",
-            "openat",
-            "openat2",
-            "unlink",
-            "unlinkat",
-        ]
-    )
-    flags = "O_TRUNC"  # truncating makes file empty, take as a form of deletion
+    # truncating makes file empty, take as a form of deletion
+    filter_apinames = {"truncate", "ftruncate", "unlink", "unlinkat"} | FdTable.APIS
 
     def __init__(self, *args, **kwargs):
         Signature.__init__(self, *args, **kwargs)
-        self.loadctr = 0
-
-    def get_filename(self, call):
-        """Retrieves the filename of read-related API call.
-        @param call: API call object.
-        @return: value of the required argument.
-        """
-        # Check if the call passed to it was cached already.
-        # If not, we can start caching it and store a copy converted to a dict.
-        if call is not self._current_call_cache:
-            self._current_call_cache = call
-            self._current_call_list = [argument["value"] for argument in call["arguments"]]
-
-        # Return the filename from retrieved from the api call.
-        if self._current_call_list:
-            try:
-                log.debug(f"LinuxDeletedFiles: self._current_call_list[0] = {self._current_call_list[0]}")
-                return self._current_call_list[0].split(" ")[1][1:-1]
-            except IndexError:
-                return None
-
-        return None
+        self.fds = FdTable()
+        self.deleted = set()
 
     def on_call(self, call, process):
-        if call["api"] in ["truncate", "ftruncate"] and call["return"] == "0":
-            self.loadctr += 1
-            if call["api"] == "truncate":
-                self.data.append({"DeletedFile": self.get_argument(call, "const char *path")})
-            if call["api"] == "ftruncate":
-                self.data.append({"DeletedFile": self.get_filename(call)})
-        if call["api"] in ["unlink", "unlinkat"] and call["return"] == "0":
-            self.loadctr += 1
-            self.data.append({"DeletedFile": self.get_argument(call, "const char *pathname")})
-        if call["api"] == "open" and call["return"] > "-1":
-            if self.flags in self.get_argument(call, "int flags"):
-                self.loadctr += 1
-                self.data.append({"DeletedFile": self.get_filename(call)})
-        if call["api"] == "openat" and call["return"] > "-1":
-            if self.flags in self.get_argument(call, "int flags"):
-                self.loadctr += 1
-                self.data.append({"DeletedFile": self.get_argument(call, "const char *filename")})
-        if call["api"] == "openat2" and call["return"] > "-1":
-            if self.flags in self.get_argument(call, "struct open_how *how"):
-                self.loadctr += 1
-                self.data.append({"DeletedFile": self.get_argument(call, "const char *filename")})
+        pid = process.get("process_id")
+        self.fds.feed(call, pid)
+        service = name(call)
+        if not ok(call):
+            return None
+        path = None
+        if service in ("unlink", "unlinkat", "truncate"):
+            path = path_of(call, self.fds.cwd.get(pid))
+        elif service == "ftruncate" and (to_int(arg(call, "length")) or 0) == 0:
+            path = (self.fds.get(pid, arg(call, "fd")) or {}).get("path") or arg(call, "FileName")
+        elif service in OPEN_SERVICES and service != "creat" and \
+                (to_int(arg(call, "flags")) or 0) & (O_TRUNC | O_CREAT) == O_TRUNC:
+            # O_CREAT|O_TRUNC is fopen(path, "w") making a file, whether
+            # one was there or not; O_TRUNC alone empties one that was.
+            path = path_of(call, self.fds.cwd.get(pid))
+        if path and not path.startswith(("/proc/", "/sys/", "/dev/")) and path not in self.deleted:
+            self.deleted.add(path)
+            if len(self.deleted) <= 50:
+                self.data.append({"DeletedFile": path, "operation": service, "process": label(process)})
+                self.mark_call()
+        return None
 
     def on_complete(self):
-        if self.loadctr > 0:
-            return True
+        return bool(self.deleted)
