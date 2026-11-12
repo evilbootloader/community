@@ -62,7 +62,7 @@ class Hidden_Window(Signature):
                     self.mark_call()
 
         elif call["api"] == "ShellExecuteExW":
-            buf = int(self.get_argument(call, "Show"), 10)
+            buf = int(self.get_argument(call, "Show"), 16)
             # Handle SW_HIDE flag
             if buf == 0:
                 proc = process["process_name"]

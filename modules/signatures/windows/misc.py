@@ -793,7 +793,7 @@ class AccessAutoLogonsViaRegistry(Signature):
         "https://github.com/elastic/protections-artifacts/blob/main/behavior/rules/windows/credential_access_autologons_access_attempt_via_registry.toml"
     ]
 
-    filter_apinames = set(["RegSetValueExW", "RegQueryValueExW"])
+    filter_apinames = set(["RegSetValueExW", "RegQueryValueExW", "NtSetValueKey"])
 
     def __init__(self, *args, **kwargs):
         Signature.__init__(self, *args, **kwargs)
@@ -822,7 +822,7 @@ class AccessAutoLogonsViaRegistry(Signature):
 
     def on_call(self, call, process):
         if not any(path in process["module_path"].lower() for path in self.whitelistProcessPaths):
-            if call["api"].startswith("RegQueryValueEx"):
+            if call["api"].startswith("RegQueryValueEx") or call["api"].startswith("NtSetValueKey"):
                 keyName = self.get_argument(call, "FullName")
                 if r"\\microsoft\\windows nt\\currentversion\\winlogon\\defaultpassword" in keyName.lower():
                     if self.pid:

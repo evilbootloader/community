@@ -22,7 +22,7 @@ class KeyLogger(Signature):
     def on_call(self, call, process):
         if call["api"] == "GetAsyncKeyState":
             # avoid an IE false positive
-            keycode = int(self.get_argument(call, "KeyCode"), 10)
+            keycode = int(self.get_argument(call, "KeyCode"), 16)
             # whitelist a-z, 0-9
             if (keycode >= 0x30 and keycode <= 0x39) or (keycode >= 0x4A and keycode <= 0x5A):
                 self.data.append({call["api"]: "Process: {0}({1})".format(process["process_name"], process["process_id"])})
@@ -30,8 +30,8 @@ class KeyLogger(Signature):
                     self.mark_call()
                 return True
         else:
-            id = int(self.get_argument(call, "HookIdentifier"), 10)
-            thread = int(self.get_argument(call, "ThreadId"), 10)
+            id = int(self.get_argument(call, "HookIdentifier"), 16)
+            thread = int(self.get_argument(call, "ThreadId"), 16)
 
             # global WH_KEYBOARD or WH_KEYBOARD_LL hook
             if thread == 0 and (id == 2 or id == 13):

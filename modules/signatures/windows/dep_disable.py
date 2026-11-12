@@ -36,7 +36,7 @@ class DEPDisable(Signature):
         infoclass = self.get_argument(call, "ProcessInformationClass")
 
         if infoclass is not None:
-            infoclass = int(infoclass)
+            infoclass = int(infoclass, 16)
         # ProcessDEPPolicy
         if call["return"] == 0 and infoclass == ProcessExecuteFlags:
             processinfo = self.get_raw_argument(call, "ProcessInformation")

@@ -41,7 +41,7 @@ class antidebug_checkremotedebuggerpresent(Signature):
                 self.mark_call()
             return True
         elif call["api"] == "NtQueryInformationProcess":
-            ProcessInformationClass = int(self.get_raw_argument(call, "ProcessInformationClass"))
+            ProcessInformationClass = int(self.get_raw_argument(call, "ProcessInformationClass"), 16)
             if ProcessInformationClass == PROCESS_DEBUG_PORT:
                 # other examples to monitor are:
                 # - ProcessDebugObjectHandle 0x1E

@@ -113,13 +113,13 @@ class ReadsSelf(Signature):
             handle = int(self.get_argument(call, "FileHandle"), 16)
             if handle in self.lastres.handles:
                 obj = self.lastres.handles[handle]
-                length = int(self.get_argument(call, "Length"))
+                length = int(self.get_argument(call, "Length"), 16)
                 if (obj.fpos, obj.fpos + length) not in self.lastres.reads:
                     self.lastres.reads.append((obj.fpos, obj.fpos + length))
                 obj.read(length)
         elif call["api"] == "NtSetInformationFile" and call["status"]:
             handle = int(self.get_argument(call, "FileHandle"), 16)
-            settype = int(self.get_argument(call, "FileInformationClass"), 10)
+            settype = int(self.get_argument(call, "FileInformationClass"), 16)
             if settype == FilePositionInformation:
                 if handle in self.lastres.handles:
                     obj = self.lastres.handles[handle]
