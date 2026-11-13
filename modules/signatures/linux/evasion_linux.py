@@ -3,20 +3,47 @@
 import posixpath
 
 from modules.signatures.drakvuf_utils import (
-    HOME, CommandSignature, FdTable, KernelSignature, PathSignature, LINUX_REBOOT_CMD, LINUX_REBOOT_MAGIC1,
-    MS_BIND, TIOCSTI, UNLINK_SERVICES, UTIME_SERVICES, WDIOC, any_match, arg, base, compile_all, exec_info,
-    label, name, ok, path_of, s32, to_int, u32,
+    HOME, CommandSignature, FdTable, FileLineage, KernelSignature, PathSignature, LINUX_REBOOT_CMD, LINUX_REBOOT_MAGIC1,
+    MMAP_SERVICES, MS_BIND, PROT_EXEC, PROT_WRITE, RENAME_SERVICES, TIOCSTI, UNLINK_SERVICES, UTIME_SERVICES, WDIOC,
+    any_match, arg, args, base, compile_all, exec_cwd, exec_info, label, mask_bits, mmap_anonymous, moved_files, name,
+    new_path, ok, path_of, resolve, s32, script_of, to_int, u32,
 )
 
 # Names a process takes to pass for something else: kernel threads, and the
 # daemons every system runs.
-_DAEMON_NAMES = compile_all((
+_KERNEL_THREAD_NAMES = compile_all((
     r"^\[.*\]$", r"^(?:kworker|kthreadd|ksoftirqd|kswapd\d*|migration|rcu_\w+|watchdog|jbd2|kauditd|khugepaged|"
     r"kdevtmpfs|irq/\S+|cpuhp|scsi_eh_\d+|writeback|kblockd|ext4-rsv-conver)\b",
+))
+_DAEMON_NAMES = _KERNEL_THREAD_NAMES + compile_all((
     r"^(?:sshd|systemd|systemd-\w+|init|cron|crond|atd|rsyslogd|syslogd|dbus-daemon|udevd|agetty|getty|login|"
     r"bash|sh|-bash|nginx|httpd|apache2|mysqld|postgres|php-fpm|dhclient|NetworkManager|polkitd|snapd|"
     r"accounts-daemon|gvfsd|pulseaudio|pipewire|Xorg|gnome-shell|top|ps|sleep)(?:[:\s].*)?$",
 ))
+# File names of the daemons and kernel threads a process list always has:
+# what a dropped file is called to be overlooked there. Not the shells and
+# tools of _DAEMON_NAMES -- a copy of sh or ps is called that anywhere.
+_DAEMON_FILE = compile_all((
+    r"^(?:sshd|crond?|atd|systemd(?:-[\w-]+)?|init|udevd|dropbear|telnetd|dbus-daemon|rsyslogd|syslogd|klogd|"
+    r"agetty|getty|ntpd|chronyd|dhclient|dhcpcd|NetworkManager|polkitd|containerd|dockerd|kubelet|httpd|nginx|"
+    r"apache2|auditd|irqbalance|acpid|watchdog|kthreadd|ksoftirqd|kswapd\d*|kdevtmpfs|khugepaged|kauditd)$",
+    r"^kworker\S*$", r"^(?:migration|ksoftirqd|rcu_\w+|irq)/\S+$",
+))
+# Where a system's own programs are, a container's or a package's copy of
+# them too.
+_SYSTEM_DIRS = compile_all((
+    r"^/(?:usr|bin|sbin|lib\w*|opt|snap|etc|nix|gnu|sysroot|initrd)/", r"^/run/(?:systemd|initramfs)/",
+    r"^/var/lib/(?:snapd|docker|containers|containerd|lxc|lxd|flatpak|dpkg|rpm)/", r"^/proc/",
+    # not programs, but where a daemon's own files are called after it
+    r"^/var/(?:log|spool|cache)/", r"^/(?:var/)?run/[^/]+\.pid$",
+))
+
+
+def _hidden_name(path):
+    """A name ls does not show, or one of dots and blanks that reads as
+    nothing at all."""
+    last = posixpath.basename(path.rstrip("/"))
+    return bool(last) and (last.startswith(".") or not last.strip(". \t"))
 
 
 class ProcessNameChange(KernelSignature):
@@ -71,11 +98,44 @@ class ProcessNameChange(KernelSignature):
         return bool(self.hits())
 
 
+class ProcessNameMasquerade(KernelSignature):
+    """prctl(PR_SET_NAME) to a name that hides the process in a listing:
+    nothing, blanks or dots (Mirai's descendants name themselves " "), or
+    a kernel thread's (`[kworker/0:1]`, `kworker/u8:2`). Read from the name
+    the syscall plugin prints for PR_SET_NAME's arg2; a DRAKVUF that prints
+    the pointer there instead gives this nothing to match, and
+    linux_process_name_change reports the bare call."""
+
+    name = "linux_process_name_masquerade"
+    description = "Renames its process to a blank name or a kernel thread's name"
+    severity = 3
+    categories = ["stealth"]
+    ttps = ["T1036", "T1036.004", "T1564"]
+    filter_apinames = {"prctl"}
+
+    def on_call(self, call, process):
+        if str(arg(call, "option") or "") != "PR_SET_NAME" or not ok(call):
+            return None
+        values = args(call)
+        new = values.get("arg2")
+        # A pointer (the name not read), or no arg2 at all: nothing known.
+        if not isinstance(new, str) or to_int(new) is not None:
+            return None
+        if not new.strip(". \t"):
+            self.hit({"prctl": "PR_SET_NAME", "name": new, "why": "blank", "process": label(process)})
+        elif any_match(_KERNEL_THREAD_NAMES, new):
+            self.hit({"prctl": "PR_SET_NAME", "name": new, "why": "kernel thread name", "process": label(process)})
+        return None
+
+
 class Argv0Spoofing(KernelSignature):
     """An exec whose argv[0] is not the program run -- the name ps shows is
     then whatever the caller chose -- or a re-exec of /proc/self/exe.
     Multi-call binaries (busybox), login shells (`-bash`) and versioned
-    names (`python3` for python3.11) are not spoofing."""
+    names (`python3` for python3.11) are not spoofing; nor is the name of
+    a symlink to the program (`pkill`, which is /usr/bin/pgrep), which is
+    the path the exec was given (FileName) where ImagePathName is the file
+    it resolved to."""
 
     name = "linux_argv0_spoofing"
     description = "Starts a program under a name other than its own (argv[0]), to pass for another process"
@@ -102,8 +162,10 @@ class Argv0Spoofing(KernelSignature):
             return None
         if not shown or not image or image in self._MULTICALL:
             return None
-        if shown == image or shown.startswith(image) or image.startswith(shown):
-            return None
+        # The resolved image, the path exec was given, a script's interpreter.
+        for program in (image, base(info["filename"]), base(info["interp"])):
+            if program and (shown == program or shown.startswith(program) or program.startswith(shown)):
+                return None
         if any_match(_DAEMON_NAMES, argv0) or argv0.startswith("["):
             self.strong = True
         self.hit({"image": info["image"], "argv0": argv0, "process": label(process)})
@@ -153,6 +215,113 @@ class SelfDeletion(KernelSignature):
         return None
 
 
+class SelfRename(KernelSignature):
+    """rename of the image a sample process runs from: the file it was
+    started as is gone from where it was dropped while the process lives
+    on. To a dot-name or a name of dots and blanks (`.  `) it is hidden
+    from a directory listing as well. A script does it with mv: the
+    file the shell that forked mv was started on."""
+
+    name = "linux_self_rename"
+    description = "Renames its own executable while running"
+    severity = 2
+    categories = ["stealth"]
+    ttps = ["T1036", "T1564", "T1564.001"]
+    filter_apinames = set(RENAME_SERVICES) | {"do_execveat_common", "chdir", "kernel_clone"}
+
+    def __init__(self, *args, **kwargs):
+        KernelSignature.__init__(self, *args, **kwargs)
+        self.fds = FdTable()
+        self.images = {}        # pid -> the paths its image has
+
+    def on_call(self, call, process):
+        pid = process.get("process_id")
+        self.fds.feed(call, pid)
+        service = name(call)
+        images = self.images.setdefault(pid, set())
+        if service == "kernel_clone":
+            child = to_int(arg(call, "ProcessId", "NewPid"))
+            if child is not None and child != pid:
+                self.images.setdefault(child, set()).update(images)
+            return None
+        info = exec_info(call)
+        if info is not None:
+            # what this process was until now: the script whose shell forked it
+            cwd = exec_cwd(info, self.fds.cwd.get(pid))
+            for source, destination in moved_files(info) if base(info["cmdline"]) == "mv" else ():
+                if resolve(source, cwd) in images:
+                    self._renamed(resolve(source, cwd), resolve(destination, cwd), process, info["cmdline"])
+            images.clear()
+            images.update(p for p in (info["image"], info["filename"]) if p)
+            return None
+        if service not in RENAME_SERVICES or not ok(call):
+            return None
+        old = resolve(str(arg(call, "oldpath") or ""), self.fds.cwd.get(pid))
+        if old and (old in images or old == process.get("module_path")):
+            # before DRAKVUF's r10 fix an x64 renameat's newpath is not a name
+            self._renamed(old, new_path(call, self.fds.cwd.get(pid)), process)
+        return None
+
+    def _renamed(self, old, new, process, command=None):
+        entry = {"renamed": old, "process": label(process)}
+        if command:
+            entry["command"] = command
+        if new:
+            entry["to"] = new
+            if _hidden_name(new):
+                entry["hidden_name"] = True
+                self.severity = 3
+        self.hit(entry)
+
+
+class MasqueradeDaemonName(KernelSignature):
+    """A file named as a system daemon or a kernel thread (sshd, crond,
+    systemd-*, kworker...) made, moved or run where no system has one: the
+    dropped payload called `sshd` in /tmp, so that the process list and a
+    look at the directory show nothing odd. Seen in mv, cp and ln command
+    lines, in a rename's new name, in an exec, and in the file a shell is
+    given to run."""
+
+    name = "linux_masquerade_daemon_name"
+    description = "Gives a file outside the system directories a system daemon's name, or runs one"
+    severity = 3
+    categories = ["stealth"]
+    ttps = ["T1036", "T1036.005"]
+    filter_apinames = set(RENAME_SERVICES) | {"do_execveat_common", "chdir", "kernel_clone"}
+
+    def __init__(self, *args, **kwargs):
+        KernelSignature.__init__(self, *args, **kwargs)
+        self.fds = FdTable()
+
+    def _check(self, path, how, process, command=None):
+        # Only a full path says where the file is.
+        if not path or not path.startswith("/") or any_match(_SYSTEM_DIRS, path):
+            return
+        if any_match(_DAEMON_FILE, posixpath.basename(path)):
+            entry = {"file": path, "how": how}
+            if command:
+                entry["command"] = command
+            self.tally(entry, process)
+
+    def on_call(self, call, process):
+        pid = process.get("process_id")
+        self.fds.feed(call, pid)
+        info = exec_info(call)
+        if info is not None:
+            cwd = exec_cwd(info, self.fds.cwd.get(pid))
+            for _, destination in moved_files(info):
+                self._check(resolve(destination, cwd), base(info["cmdline"]), process, info["cmdline"])
+            script = script_of(info)
+            if script:
+                self._check(resolve(script, cwd), "shell", process, info["cmdline"])
+            for path in dict.fromkeys((info["image"], info["filename"])):
+                self._check(path, "exec", process)
+        elif name(call) in RENAME_SERVICES and ok(call) and process.get("process_name") not in ("mv", "cp", "ln", "install"):
+            # mv's own rename is its command line's, reported there
+            self._check(new_path(call, self.fds.cwd.get(pid)), "rename", process)
+        return None
+
+
 class Timestomp(KernelSignature):
     """utime/utimes/utimensat/futimesat with times given (a NULL `times`
     is "now", which every touch does), or touch with a date or reference."""
@@ -182,7 +351,7 @@ class Timestomp(KernelSignature):
             if any_match(self._COMMANDS, info["cmdline"]):
                 self.hit({"command": info["cmdline"], "process": label(process)})
             return None
-        if name(call) in UTIME_SERVICES and ok(call) and to_int(arg(call, "times")) not in (0, None) \
+        if name(call) in UTIME_SERVICES and ok(call) and to_int(arg(call, "times", "utimes")) not in (0, None) \
                 and process.get("process_name") not in self._PRESERVERS:
             self.hit({"file": path_of(call, self.fds.cwd.get(pid)), "process": label(process)})
         return None
@@ -295,23 +464,43 @@ class FilelessExecution(KernelSignature):
 
 class ExecutionFromUnusualPath(KernelSignature):
     """A program run from a world-writable or temporary directory, from
-    under /dev or /boot, or from a hidden directory."""
+    under /dev or /boot, or from a hidden directory. And a file there
+    that the sample wrote or made executable, given to a shell to run
+    (`sh ./x`): what a shell does by itself with a file the kernel will
+    not execute, and what a dropper does with a script. Any other script a
+    shell is given from such a place is not counted: installers and
+    package scripts run theirs from /tmp."""
 
     name = "linux_execution_from_unusual_path"
     description = "Runs a program from a temporary, world-writable or hidden location"
     severity = 2
     categories = ["stealth", "execution"]
     ttps = ["T1036", "T1564", "T1564.001"]
-    filter_apinames = {"do_execveat_common"}
+    filter_apinames = set(FileLineage.APIS)
     _PATHS = compile_all((r"^/(?:tmp|var/tmp|dev/shm|run/shm|var/lock|run/lock|dev|boot|var/run|run/user/\d+|"
                           r"var/crash|var/mail|var/spool/mail|var/www|var/backups)/", r"/\.[^/]+/", r"/\.\.\.?[^/]*/"))
 
+    def __init__(self, *args, **kwargs):
+        KernelSignature.__init__(self, *args, **kwargs)
+        self.fds = FdTable()
+        self.files = FileLineage(self.fds)
+
     def on_call(self, call, process):
+        pid = process.get("process_id")
+        self.fds.feed(call, pid)
         info = exec_info(call)
-        if info and any_match(self._PATHS, info["image"]):
-            if "/." in info["image"]:
-                self.severity = 3
-            self.hit({"image": info["image"], "command": info["cmdline"], "process": label(process)})
+        if info is not None:
+            if any_match(self._PATHS, info["image"]):
+                if "/." in info["image"]:
+                    self.severity = 3
+                self.hit({"image": info["image"], "command": info["cmdline"], "process": label(process)})
+            else:
+                script = resolve(script_of(info), exec_cwd(info, self.fds.cwd.get(pid)))
+                if script and any_match(self._PATHS, script) and self.files.get(script):
+                    if "/." in script:
+                        self.severity = 3
+                    self.tally({"image": script, "command": info["cmdline"], "how": "shell"}, process)
+        self.files.feed(call, process)
         return None
 
 
@@ -322,7 +511,7 @@ class HiddenArtifacts(PathSignature):
     `...`, `. `, `.. ` -- are the old rootkit trick and count anywhere."""
 
     name = "linux_hidden_artifacts"
-    description = "Creates hidden files or directories in temporary or system locations"
+    description = "Creates hidden files or directories in temporary or system locations, or ones named with only dots and spaces anywhere"
     severity = 2
     categories = ["stealth"]
     ttps = ["T1564", "T1564.001"]
@@ -583,14 +772,20 @@ class RwxMemory(KernelSignature):
     severity = 2
     categories = ["allocation", "injection"]
     ttps = ["T1027", "T1620"]
-    filter_apinames = {"mmap", "mprotect", "pkey_mprotect"}
+    filter_apinames = set(MMAP_SERVICES) | {"mprotect", "pkey_mprotect"}
 
     def on_call(self, call, process):
-        prot = str(arg(call, "prot") or "")
-        if "PROT_WRITE" in prot and "PROT_EXEC" in prot and ok(call):
-            if name(call) == "mmap" and "MAP_ANONYMOUS" not in str(arg(call, "flags") or ""):
-                return None
-            self.hit({name(call): prot, "process": label(process)})
+        # by name from the x64 table ("PROT_READ | PROT_WRITE"), a number
+        # from i386's mmap2 and from pkey_mprotect
+        prot = mask_bits(arg(call, "prot"))
+        if prot is None or prot & (PROT_WRITE | PROT_EXEC) != PROT_WRITE | PROT_EXEC or not ok(call):
+            return None
+        # A file mapped writable and executable is a loader's business
+        # (a text relocation); anonymous memory is where code is written.
+        if name(call) in MMAP_SERVICES and not mmap_anonymous(call):
+            return None
+        shown = " | ".join(n for n, bit in (("PROT_READ", 1), ("PROT_WRITE", PROT_WRITE), ("PROT_EXEC", PROT_EXEC)) if prot & bit)
+        self.hit({name(call): shown, "process": label(process)})
         return None
 
 
@@ -604,7 +799,7 @@ class ExecutableMappingFromTemp(KernelSignature):
     severity = 2
     categories = ["stealth", "injection"]
     ttps = ["T1129", "T1620", "T1574", "T1574.006"]
-    filter_apinames = FdTable.APIS | {"mmap"}
+    filter_apinames = FdTable.APIS | MMAP_SERVICES
     _PATHS = compile_all((r"^/(?:tmp|var/tmp|dev/shm|run/shm|run/user/\d+)/", r"^memfd:",
                           r"^/(?:usr|etc|lib|lib64|opt|var|boot)/(?:.*/)?\.[^/]+/"))
 
@@ -615,8 +810,9 @@ class ExecutableMappingFromTemp(KernelSignature):
     def on_call(self, call, process):
         pid = process.get("process_id")
         self.fds.feed(call, pid)
-        if name(call) != "mmap" or "PROT_EXEC" not in str(arg(call, "prot") or "") or not ok(call):
+        if name(call) not in MMAP_SERVICES or not (mask_bits(arg(call, "prot")) or 0) & PROT_EXEC or not ok(call):
             return None
+        # By the fd alone: an anonymous mapping's is -1, which no table has.
         entry = self.fds.get(pid, arg(call, "fd")) or {}
         path = entry.get("path") or ""
         if any_match(self._PATHS, path):

@@ -25,17 +25,42 @@ class StealthNetwork(Signature):
         if self.pid:
             self.mark_call()
 
+    # sandbox_project: hosts and domains listed, the rest counted.
+    MAX_LISTED = 20
+
+    def monitored(self):
+        """sandbox_project (DRAKVUF): the hosts and names the monitor saw
+        the sample's processes use from the kernel's side, on a Linux
+        guest. A static or direct-syscall Linux program makes no library
+        call for libmon to log, and unixsocketmon records its sockets all
+        the same (behavior.network_map): that is the monitor's log of it.
+        On Windows the API log stays the only one that counts -- traffic
+        socketmon alone saw is what this signature is for."""
+        machine = (self.results.get("info") or {}).get("machine") or {}
+        if machine.get("platform") != "linux":
+            return set()
+        netmap = (self.results.get("behavior") or {}).get("network_map") or {}
+        seen = set()
+        for entry in netmap.get("endpoint_map") or ():
+            seen.add(str(entry.get("ip") or "").lower())
+        for key, field in (("http_host_map", "host"), ("dns_intents", "domain")):
+            for entry in netmap.get(key) or ():
+                seen.add(str(entry.get(field) or "").lower().rsplit(":", 1)[0])
+        seen.discard("")
+        return seen
+
     def on_complete(self):
         initialproc = self.get_initial_process()
         if "network" in self.results and initialproc and not self.foundnetwork:
-            hosts = False
-            for key in ["hosts", "domains"]:
+            monitored = self.monitored()
+            found = []
+            for key, field in (("hosts", "ip"), ("domains", "domain")):
                 for host in self.results["network"].get(key, []):
-                    hosts = True
-                    if key == "hosts":
-                        self.data.append({"ip": host["ip"]})
-                    else:
-                        self.data.append({"domain": host["domain"]})
-            if hosts:
+                    if str(host[field]).lower() not in monitored:
+                        found.append({field: host[field]})
+            if found:
+                self.data.extend(found[:self.MAX_LISTED])
+                if len(found) > self.MAX_LISTED:
+                    self.data.append({"hosts_and_domains": len(found), "listed": self.MAX_LISTED})
                 return True
         return False

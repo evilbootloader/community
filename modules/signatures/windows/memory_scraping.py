@@ -36,6 +36,11 @@ class ReadsMemoryRemoteProcess(Signature):
 
     def on_call(self, call, process):
         prochandle = self.get_argument(call, "ProcessHandle")
+        # A real handle to the caller itself (OpenProcess on its own PID) is
+        # not another process: the PID the handle is of, where the monitor
+        # gives it, decides
+        if str(self.get_argument(call, "ProcessId")) == str(process["process_id"]):
+            return
         if prochandle not in ["0x00000000", "0x0000000000000000", "0xffffffff", "0xffffffffffffffff"]:
             buf = self.get_argument(call, "Buffer")
             if len(buf) > 0:

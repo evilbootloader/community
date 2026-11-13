@@ -138,6 +138,81 @@ MS_REMOUNT, MS_BIND, MS_MOVE = 0x20, 0x1000, 0x2000
 
 SIGNALS = {1: "SIGHUP", 2: "SIGINT", 9: "SIGKILL", 15: "SIGTERM", 19: "SIGSTOP", 5: "SIGTRAP"}
 
+ENOEXEC = 8
+
+PROT_READ, PROT_WRITE, PROT_EXEC = 0x1, 0x2, 0x4
+MAP_SHARED, MAP_PRIVATE, MAP_FIXED, MAP_ANONYMOUS, MAP_HUGETLB = 0x01, 0x02, 0x10, 0x20, 0x40000
+_MASK_NAMES = {
+    "PROT_NONE": 0, "PROT_READ": PROT_READ, "PROT_WRITE": PROT_WRITE, "PROT_EXEC": PROT_EXEC,
+    "PROT_SEM": 0x8, "PROT_GROWSDOWN": 0x01000000, "PROT_GROWSUP": 0x02000000,
+    "MAP_SHARED": MAP_SHARED, "MAP_PRIVATE": MAP_PRIVATE, "MAP_SHARED_VALIDATE": 0x03, "MAP_FIXED": MAP_FIXED,
+    "MAP_ANONYMOUS": MAP_ANONYMOUS, "MAP_ANON": MAP_ANONYMOUS, "MAP_32BIT": 0x40, "MAP_GROWSDOWN": 0x100,
+    "MAP_DENYWRITE": 0x800, "MAP_EXECUTABLE": 0x1000, "MAP_LOCKED": 0x2000, "MAP_NORESERVE": 0x4000,
+    "MAP_POPULATE": 0x8000, "MAP_NONBLOCK": 0x10000, "MAP_STACK": 0x20000, "MAP_HUGETLB": MAP_HUGETLB,
+    "MAP_SYNC": 0x80000, "MAP_FIXED_NOREPLACE": 0x100000, "MAP_UNINITIALIZED": 0x4000000,
+}
+# Every bit mmap's flags can have; with MAP_HUGETLB the page size is in bits 26-31.
+_MAP_KNOWN = 0x0F | 0x10 | 0x20 | 0x40 | 0x100 | 0x800 | 0x1000 | 0x2000 | 0x4000 | 0x8000 | 0x10000 | 0x20000 | \
+    0x40000 | 0x80000 | 0x100000 | 0x4000000
+
+
+def mask_bits(value):
+    """The bits of a mask DRAKVUF printed by name ("PROT_READ | PROT_WRITE",
+    as the syscall plugin does where its table types the argument) or as a
+    number ("0x7": i386 mmap2, pkey_mprotect, a mask it has no names for).
+    None when it is neither."""
+    number = to_int(value)
+    if number is not None:
+        return number
+    if not isinstance(value, str) or not value.strip():
+        return None
+    bits = 0
+    for word in value.replace(",", "|").split("|"):
+        word = word.strip()
+        if not word:
+            continue
+        bit = _MASK_NAMES.get(word)
+        if bit is None:
+            bit = to_int(word)      # the remainder DRAKVUF had no name for
+        if bit is None:
+            return None
+        bits |= bit
+    return bits
+
+
+def mmap_flags(call):
+    """mmap/mmap2's flags, or None when the value cannot be flags. x64
+    traces before DRAKVUF read r10 for a syscall's fourth argument have
+    rcx there instead -- the address the syscall returns to -- which shows
+    as bits no flag has, or as no MAP_SHARED/MAP_PRIVATE at all."""
+    flags = mask_bits(arg(call, "flags"))
+    if flags is None or not flags & 0x3:
+        return None
+    known = _MAP_KNOWN | (0xFC000000 if flags & MAP_HUGETLB else 0)
+    if flags & 0xFFFFFFFF & ~known or flags >> 32:
+        return None
+    return flags
+
+
+def mmap_anonymous(call):
+    """An mmap of anonymous memory. Without usable flags (mmap_flags), by
+    the fd: every libc passes -1 for an anonymous mapping, and a file
+    mapping cannot have it."""
+    flags = mmap_flags(call)
+    if flags is not None:
+        return bool(flags & MAP_ANONYMOUS)
+    return s32(arg(call, "fd")) == -1
+
+
+def errno_of(call):
+    """The errno of a failed call (8 for -ENOEXEC), 0 for one that did not
+    fail. A compat task's return may be printed in 32 bits."""
+    value = to_int(call.get("return"))
+    if value is None:
+        return 0
+    result = signed(value, 32) if 0 <= value < 1 << 32 and value >> 31 else signed(value)
+    return -result if -4095 <= result < 0 else 0
+
 
 def open_writes(flags):
     """An open with these flags can change the file."""
@@ -159,35 +234,71 @@ def open_reads(flags):
 # kernel -- wrong for /proc and /sys files written through an fd (it prints
 # /2033/oom_score_adj for /proc/self/oom_score_adj), so the syscall's own
 # argument comes first and FileName only fills in a relative one.
+#
+# The names are DRAKVUF's syscall tables' (linux-offsets' x64 and i386
+# ones). An i386 task has its own services beside the shared ones --
+# stat64, lstat64, fstatat64, chown32, truncate64, utimensat_time64 -- and
+# the tables print the newer *at2 calls' arguments as the kernel names them
+# (dfd, filename) where the older ones have libc's (dirfd, pathname).
 PATH_SERVICES = {
-    "open": ("pathname",), "openat": ("pathname",), "openat2": ("pathname",),
-    "creat": ("pathname",), "truncate": ("pathname",), "unlink": ("pathname",),
+    "open": ("pathname",), "openat": ("pathname",), "openat2": ("pathname", "filename"),
+    "creat": ("pathname",), "truncate": ("pathname",), "truncate64": ("path",), "unlink": ("pathname",),
     "unlinkat": ("pathname",), "chmod": ("pathname",), "fchmodat": ("pathname",),
-    "fchmodat2": ("pathname",), "chown": ("pathname",), "fchownat": ("pathname",),
-    "lchown": ("pathname",), "mknod": ("pathname",), "mknodat": ("pathname",),
+    "fchmodat2": ("pathname", "filename"), "chown": ("pathname",), "fchownat": ("pathname",),
+    "lchown": ("pathname",), "chown32": ("filename",), "lchown32": ("filename",),
+    "mknod": ("pathname",), "mknodat": ("pathname",),
     "mkdir": ("pathname",), "mkdirat": ("pathname",), "rmdir": ("pathname",),
     "utime": ("filename",), "utimes": ("filename",), "futimesat": ("pathname",),
-    "utimensat": ("pathname",), "access": ("pathname",), "faccessat": ("pathname",),
+    "utimensat": ("pathname",), "utimensat_time64": ("filename",),
+    "access": ("pathname",), "faccessat": ("pathname",), "faccessat2": ("pathname", "filename"),
     "stat": ("pathname", "filename"), "lstat": ("pathname", "filename"),
-    "newfstatat": ("pathname", "filename"), "statx": ("pathname",),
+    "stat64": ("filename",), "lstat64": ("filename",), "oldstat": ("filename",), "oldlstat": ("filename",),
+    "newfstatat": ("pathname", "filename"), "fstatat64": ("filename",), "statx": ("pathname",),
     "readlink": ("pathname", "path"), "readlinkat": ("pathname",),
     "chdir": ("path",), "chroot": ("path",), "setxattr": ("path",),
     "lsetxattr": ("path",), "getxattr": ("path",), "execve": ("filename", "pathname"),
+    "execveat": ("filename", "pathname"),
 }
 RENAME_SERVICES = frozenset(("rename", "renameat", "renameat2"))
 LINK_SERVICES = frozenset(("link", "linkat", "symlink", "symlinkat"))
 OPEN_SERVICES = frozenset(("open", "openat", "openat2", "creat"))
 UNLINK_SERVICES = frozenset(("unlink", "unlinkat", "rmdir"))
 CHMOD_SERVICES = frozenset(("chmod", "fchmod", "fchmodat", "fchmodat2"))
-UTIME_SERVICES = frozenset(("utime", "utimes", "futimesat", "utimensat"))
-WRITE_SERVICES = frozenset(("write", "pwrite64", "writev", "pwritev", "pwritev2", "ftruncate",
-                            "fallocate", "sendfile", "copy_file_range", "splice"))
+UTIME_SERVICES = frozenset(("utime", "utimes", "futimesat", "utimensat", "utimensat_time64"))
+TRUNCATE_SERVICES = frozenset(("truncate", "truncate64"))
+# x64 has sendfile64 alone, i386 both.
+SENDFILE_SERVICES = frozenset(("sendfile", "sendfile64"))
+WRITE_SERVICES = frozenset(("write", "pwrite64", "writev", "pwritev", "pwritev2", "ftruncate", "ftruncate64",
+                            "fallocate", "copy_file_range", "splice")) | SENDFILE_SERVICES
+MMAP_SERVICES = frozenset(("mmap", "mmap2"))     # i386's old mmap takes one pointer: nothing to read
+EXECVE_SERVICES = frozenset(("execve", "execveat"))
+EXIT_SERVICES = frozenset(("exit", "exit_group", "do_exit"))
 
 
 def _clean(path):
     if not isinstance(path, str) or not path or path.startswith("0x"):
         return None    # a pointer DRAKVUF could not read
     return path
+
+
+_PATH_TEXT = re.compile(r"^[\w./+\-@~ ,:#%()\[\]{}!^&']+$")
+
+
+def plausible_path(path):
+    """`path` reads as a file name. The fourth argument of an x64 syscall
+    (renameat's and linkat's newpath among them) is, in traces before
+    DRAKVUF read r10 for it, a string read at rcx -- the instructions after
+    the `syscall`, glibc's `cmp rax, -4096`: "H=" and then whatever bytes
+    follow. Those are not names anyone gives a file: control or non-ASCII
+    bytes, `=`, `<`, `$`."""
+    path = _clean(path)
+    return path if path and _PATH_TEXT.match(path) else None
+
+
+def new_path(call, cwd=None):
+    """The name a rename or link gives, absolute when it can be made so;
+    None when the record's value is not a name (plausible_path)."""
+    return _abs(plausible_path(arg(call, "newpath", "linkpath")), cwd)
 
 
 def path_of(call, cwd=None):
@@ -221,10 +332,10 @@ def written_paths(call, cwd=None):
         if service == "creat" or open_writes(arg(call, "flags")):
             out.append((path_of(call, cwd), "open-write"))
     elif service in RENAME_SERVICES:
-        out.append((_abs(_clean(arg(call, "newpath")), cwd), "rename-to"))
+        out.append((new_path(call, cwd), "rename-to"))
     elif service in LINK_SERVICES:
-        out.append((_abs(_clean(arg(call, "newpath", "linkpath")), cwd), "link"))
-    elif service in ("truncate", "mknod", "mknodat", "mkdir", "mkdirat"):
+        out.append((new_path(call, cwd), "link"))
+    elif service in TRUNCATE_SERVICES or service in ("mknod", "mknodat", "mkdir", "mkdirat"):
         out.append((path_of(call, cwd), service))
     elif service in WRITE_SERVICES:
         # filetracer's resolved path of the fd (a /proc or /sys path is
@@ -263,6 +374,20 @@ SHELLS = frozenset(("sh", "bash", "dash", "zsh", "ksh", "mksh", "ash", "csh", "t
 INTERPRETERS = SHELLS | frozenset(("python", "python2", "python3", "perl", "ruby", "php", "lua", "node", "nodejs", "tclsh", "awk", "gawk", "mawk"))
 PACKAGE_MANAGERS = frozenset(("dpkg", "apt", "apt-get", "aptitude", "rpm", "yum", "dnf", "zypper",
                               "pacman", "apk", "snapd", "unattended-upgr", "packagekitd", "flatpak"))
+# procps, psmisc and their kin: they read every process's /proc entries to
+# do what they are for.
+PROCESS_TOOLS = frozenset(("ps", "top", "htop", "atop", "btop", "pgrep", "pkill", "pidwait", "killall", "killall5",
+                           "pidof", "pstree", "pmap", "pwdx", "w", "uptime", "skill", "snice", "fuser", "lsof",
+                           "ss", "netstat", "start-stop-daemon", "systemctl", "loginctl", "busctl"))
+
+
+def process_tool(process):
+    """A behaviour process whose program is one of PROCESS_TOOLS, or one
+    of systemd's own."""
+    for program in (process.get("process_name"), base(process.get("module_path"))):
+        if program and (program in PROCESS_TOOLS or program.startswith("systemd")):
+            return True
+    return False
 
 
 def base(path):
@@ -293,6 +418,139 @@ def exec_info(call):
         "oeuid": to_int(values.get("oeuid")),
         "ouid": to_int(values.get("ouid")),
     }
+
+
+def exec_cwd(info, fallback=None):
+    """The directory an exec'd command line's relative names are in: the
+    PWD the shell that ran it exported, else `fallback` (FdTable.cwd)."""
+    return env_value(info["env"], "PWD") or fallback
+
+
+def resolve(path, cwd=None):
+    """`path` against `cwd`, normalized; as given when it is relative and
+    there is no cwd."""
+    if not path:
+        return path
+    if path.startswith("/"):
+        return posixpath.normpath(path)
+    return posixpath.normpath(posixpath.join(cwd, path)) if cwd else path
+
+
+def command_words(cmdline):
+    """(program name, its options, its other words) of a command line.
+    procmon joins argv with spaces, so a word is not always an argument."""
+    words = cmdline.split()
+    if not words:
+        return "", [], []
+    return (posixpath.basename(words[0]), [w for w in words[1:] if w.startswith("-")],
+            [w for w in words[1:] if not w.startswith("-")])
+
+
+def script_of(info):
+    """The file a shell exec'd by `info` was told to run (`sh ./x`,
+    `bash -x /tmp/y`), unresolved; None for `sh -c ...`, `sh -s` and a
+    shell given no file. A file run through its #! line has the kernel
+    start the shell with the file after it, the same way."""
+    if base(info["image"]) not in SHELLS and base(info["interp"]) not in SHELLS:
+        return None
+    program, options, rest = command_words(info["cmdline"])
+    if program in ("busybox", "toybox") and rest:
+        program, rest = rest[0], rest[1:]       # busybox sh ./x
+    if program not in SHELLS or program in ("busybox", "toybox") or not rest:
+        return None
+    if any(re.match(r"^-[a-zA-Z]*[cs]", o) for o in options):
+        return None
+    return rest[0]
+
+
+def moved_files(info):
+    """[(source, destination)] of an mv, cp, ln or install command line,
+    unresolved: the names its files have afterwards."""
+    program, options, rest = command_words(info["cmdline"])
+    if program not in ("mv", "cp", "ln", "install") or len(rest) < 2:
+        return []
+    if len(rest) == 2 and not rest[1].endswith("/"):
+        return [(rest[0], rest[1])]
+    return [(source, posixpath.join(rest[-1], posixpath.basename(source.rstrip("/")))) for source in rest[:-1]]
+
+
+_CHMOD_X = re.compile(r"(?:^|[\s;&|(/])(?:busybox\s+)?chmod\s+(?:-\S+\s+)*(?:[ugoa]*[+=][rwXst]*x[rwXst]*(?:,\S+)?|[0-7]{0,2}[1357][0-7]{0,2})"
+                      r"\s+([^;&|]+)")
+
+
+def chmod_x_targets(cmdline):
+    """The files a command line's `chmod +x` / `chmod 755` name, across
+    every chmod in it (a `sh -c` one-liner has several), unresolved."""
+    out = []
+    for match in _CHMOD_X.finditer(cmdline):
+        out.extend(w for w in match.group(1).split() if not w.startswith("-"))
+    return out
+
+
+# --- downloads on a command line ----------------------------------------------
+
+_DOWNLOADERS = frozenset(("wget", "curl", "tftp", "ftpget"))
+_DOWNLOADER = re.compile(r"(?:^|[\s;&|(/])(?:busybox\s+)?(wget|curl|tftp|ftpget)\s")
+_URL = re.compile(r"\b(https?|ftp|tftp)://(\[[0-9a-fA-F:.]+\]|[^/\s:;'\"]+)(?::(\d+))?(/[^\s;&|'\"]*)?")
+_BARE_URL = re.compile(r"(?:^|\s)['\"]?((?:\d{1,3}\.){3}\d{1,3})(?::(\d+))?(/[^\s;&|'\"]*)")
+_OUTPUT = {"wget": re.compile(r"(?:\s|^)(?:-[a-zA-Z]*O\s*|--output-document[=\s]+)([^\s;&|-][^\s;&|]*)"),
+           "curl": re.compile(r"(?:\s|^)(?:-[a-zA-Z]*o\s*|--output[=\s]+)([^\s;&|-][^\s;&|]*)"),
+           "tftp": re.compile(r"(?:\s|^)-l\s*([^\s;&|]+)")}
+_TFTP_REMOTE = re.compile(r"(?:\s|^)(?:-r\s*|-c\s+get\s+)([^\s;&|]+)")
+_HOST_WORD = re.compile(r"^(?:\d{1,3}\.){3}\d{1,3}$|^(?=.*[a-zA-Z])[\w-]+(?:\.[\w-]+)+$")
+
+
+def downloads(cmdline):
+    """What a command line fetches with wget, curl, tftp or ftpget (busybox's
+    applets too), every invocation in it: [{tool, url, host, port,
+    directory, output}]. `url` is without its query, so the same file asked
+    for twice is one; `port` is None when the URL names none; `output` is
+    the file it is saved as (unresolved), the URL's last part by default.
+    tftp and ftpget have no URL: one is made up of their host and file."""
+    # The program exec'd is the tool: the line is its arguments, whatever
+    # is in them (a User-Agent has `;`). Else it is a shell's or another
+    # program's line with the tools somewhere in it, each one's text
+    # running to the next.
+    words = cmdline.split(None, 2)
+    program = posixpath.basename(words[0]) if words else ""
+    if program in ("busybox", "toybox") and len(words) > 2 and words[1] in _DOWNLOADERS:
+        invocations = [(words[1], words[2])]
+    elif program in _DOWNLOADERS:
+        invocations = [(program, cmdline.split(None, 1)[1] if len(words) > 1 else "")]
+    else:
+        starts = list(_DOWNLOADER.finditer(cmdline))
+        invocations = [(m.group(1), cmdline[m.end():nxt.start() if nxt else len(cmdline)])
+                       for m, nxt in zip(starts, starts[1:] + [None])]
+    out = []
+    for tool, text in invocations:
+        found = []
+        for match in _URL.finditer(text):
+            found.append((match.group(1), match.group(2), match.group(3), match.group(4) or "/"))
+        if not found and tool in ("wget", "curl"):
+            for match in _BARE_URL.finditer(text):
+                found.append(("http", match.group(1), match.group(2), match.group(3)))
+        if not found and tool in ("tftp", "ftpget"):
+            # without the options' values (-r FILE -l FILE -u USER -p PASS -P PORT -b SIZE)
+            words = re.sub(r"(?:^|\s)-[rlupPb]\s+\S+", " ", re.split(r"[;&|]", text, maxsplit=1)[0]).split()
+            words = [w for w in words if not w.startswith("-")]
+            host = next((w for w in words if _HOST_WORD.match(w)), None)
+            remote = _TFTP_REMOTE.search(text)
+            # ftpget HOST LOCAL REMOTE
+            remote = remote.group(1) if remote else (words[-1] if tool == "ftpget" and len(words) >= 3 else None)
+            if host and remote:
+                found.append(("tftp" if tool == "tftp" else "ftp", host, None, "/" + remote.lstrip("/")))
+        named = _OUTPUT.get(tool)
+        named = named.search(" " + text) if named else None
+        for scheme, host, port, path in found:
+            path = re.split(r"[?#]", path, maxsplit=1)[0] or "/"
+            host = host.strip("[]").lower()
+            where = "[{}]".format(host) if ":" in host else host
+            out.append({
+                "tool": tool, "host": host, "port": to_int(port), "directory": posixpath.dirname(path) or "/",
+                "url": "{}://{}{}{}".format(scheme, where, ":" + port if port else "", path),
+                "output": named.group(1) if named else posixpath.basename(path) or "index.html",
+            })
+    return out
 
 
 def env_value(env, key):
@@ -330,12 +588,17 @@ def descendants(results, pid):
 
 
 def ip_kind(text):
-    """"loopback", "private", "linklocal", "multicast", "public" or None."""
+    """"loopback", "unspecified", "private", "linklocal", "multicast",
+    "public" or None. 0.0.0.0 and :: are "unspecified": bound to, every
+    address of the host, the reachable ones included; connected to, the
+    host itself."""
     try:
         ip = ipaddress.ip_address(str(text))
     except ValueError:
         return None
-    if ip.is_loopback or ip.is_unspecified:
+    if ip.is_unspecified:
+        return "unspecified"
+    if ip.is_loopback:
         return "loopback"
     if ip.is_link_local:
         return "linklocal"
@@ -574,6 +837,64 @@ class FdTable:
                 table[result] = dict(old)
 
 
+class FileLineage:
+    """The files the sample's processes wrote or made executable, under the
+    name each has now: a dropper's `wget -O a; chmod +x a; mv a b; ./b`
+    runs what it downloaded, and neither the chmod nor the exec names the
+    file the other does. Followed through rename and link syscalls and
+    through mv, cp, ln and install command lines (the syscall alone is not
+    enough: see plausible_path); fed with every call after the FdTable."""
+
+    APIS = FdTable.APIS | OPEN_SERVICES | RENAME_SERVICES | LINK_SERVICES | CHMOD_SERVICES | {"do_execveat_common"}
+
+    def __init__(self, fds):
+        self.fds = fds
+        self.files = {}     # path -> {"written_by": label, "made_executable_by": label}
+
+    def _note(self, path, key, who):
+        if path:
+            self.files.setdefault(path, {}).setdefault(key, who)
+
+    def _carry(self, old, new, move):
+        entry = self.files.pop(old, None) if move else self.files.get(old)
+        if entry and new:
+            self.files[new] = dict(entry)
+
+    def get(self, path):
+        return self.files.get(path)
+
+    def feed(self, call, process):
+        pid = process.get("process_id")
+        service = name(call)
+        info = exec_info(call)
+        if info is not None:
+            cwd = exec_cwd(info, self.fds.cwd.get(pid))
+            for target in chmod_x_targets(info["cmdline"]):
+                self._note(resolve(target, cwd), "made_executable_by", label(process))
+            program = base(info["cmdline"])
+            for source, destination in moved_files(info):
+                self._carry(resolve(source, cwd), resolve(destination, cwd), move=program == "mv")
+            return
+        if not ok(call):
+            return
+        cwd = self.fds.cwd.get(pid)
+        if service in CHMOD_SERVICES:
+            mode = to_int(arg(call, "mode"))
+            if mode is not None and mode & 0o111:
+                if service == "fchmod":
+                    path = (self.fds.get(pid, arg(call, "fd")) or {}).get("path")
+                else:
+                    path = path_of(call, cwd)
+                self._note(path, "made_executable_by", label(process))
+        elif service in RENAME_SERVICES or service in LINK_SERVICES:
+            old = _abs(_clean(arg(call, "oldpath", "target")), cwd)
+            if old and not service.startswith("symlink"):
+                self._carry(old, new_path(call, cwd), move=service in RENAME_SERVICES)
+        elif service in OPEN_SERVICES:
+            for path, _ in written_paths(call, cwd):
+                self._note(path, "written_by", label(process))
+
+
 # --- signature bases ----------------------------------------------------------
 
 
@@ -590,6 +911,7 @@ class DrakvufSignature(Signature):
     def __init__(self, *args, **kwargs):
         Signature.__init__(self, *args, **kwargs)
         self._hits = set()
+        self._tallies = {}
 
     def hit(self, entry, mark=True):
         """Record `entry` (a dict) once; mark the call it came from."""
@@ -600,6 +922,24 @@ class DrakvufSignature(Signature):
         if len(self._hits) <= self.MAX_DATA:
             self.data.append(entry)
             if mark and self.pid is not None:
+                self.mark_call()
+        return True
+
+    def tally(self, entry, process, field="times"):
+        """Record `entry` once however many processes do it, with the first
+        of them and, in `field`, how many times it was seen: a loop's
+        thirty identical command lines are one finding."""
+        key = tuple(sorted((k, str(v)) for k, v in entry.items()))
+        seen = self._tallies.get(key)
+        if seen is not None:
+            seen[field] += 1
+            return False
+        entry = dict(entry, process=label(process), **{field: 1})
+        self._tallies[key] = entry
+        self._hits.add(key)
+        if len(self._hits) <= self.MAX_DATA:
+            self.data.append(entry)
+            if self.pid is not None:
                 self.mark_call()
         return True
 
@@ -624,15 +964,17 @@ def label(process):
 # --- file events --------------------------------------------------------------
 
 PROBE_SERVICES = frozenset(("access", "faccessat", "faccessat2", "stat", "lstat", "newfstatat",
+                            "stat64", "lstat64", "fstatat64", "oldstat", "oldlstat",
                             "statx", "readlink", "readlinkat"))
-CHOWN_SERVICES = frozenset(("chown", "fchownat", "lchown"))
+# fchown and fchown32 name an fd: an event only where filetracer resolved it.
+CHOWN_SERVICES = frozenset(("chown", "fchownat", "lchown", "fchown", "chown32", "lchown32", "fchown32"))
 ATTR_SERVICES = frozenset(CHMOD_SERVICES | UTIME_SERVICES | CHOWN_SERVICES | {"setxattr", "lsetxattr"})
 CREATE_SERVICES = frozenset(("mkdir", "mkdirat", "mknod", "mknodat"))
 
 # The services each kind of file event comes from.
 EVENT_SERVICES = {
-    "write": OPEN_SERVICES | RENAME_SERVICES | LINK_SERVICES | CREATE_SERVICES | {"truncate"},
-    "truncate": OPEN_SERVICES | {"truncate"},
+    "write": OPEN_SERVICES | RENAME_SERVICES | LINK_SERVICES | CREATE_SERVICES | TRUNCATE_SERVICES,
+    "truncate": OPEN_SERVICES | TRUNCATE_SERVICES,
     "read": OPEN_SERVICES,
     "delete": UNLINK_SERVICES | RENAME_SERVICES,
     "probe": OPEN_SERVICES | PROBE_SERVICES,
@@ -663,17 +1005,17 @@ def file_events(call, cwd=None):
             out.append((path, "read", done))
         return out
     if service in RENAME_SERVICES:
-        new, old = _abs(_clean(arg(call, "newpath")), cwd), _abs(_clean(arg(call, "oldpath")), cwd)
+        new, old = new_path(call, cwd), _abs(_clean(arg(call, "oldpath")), cwd)
         return [(p, k, done) for p, k in ((new, "write"), (old, "delete")) if p]
     if service in LINK_SERVICES:
-        new = _abs(_clean(arg(call, "newpath", "linkpath")), cwd)
+        new = new_path(call, cwd)
         return [(new, "write", done)] if new else []
     path = path_of(call, cwd)
     if not path:
         return []
     if service in UNLINK_SERVICES:
         return [(path, "delete", done)]
-    if service == "truncate":
+    if service in TRUNCATE_SERVICES:
         return [(path, "write", done), (path, "truncate", done)]
     if service in CREATE_SERVICES:
         return [(path, "write", done)]

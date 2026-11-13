@@ -5,7 +5,7 @@ import posixpath
 import re
 
 from modules.signatures.drakvuf_utils import (
-    BLK_WIPE, CommandSignature, FdTable, KernelSignature, LINUX_REBOOT_CMD, LINUX_REBOOT_MAGIC1, PathSignature,
+    BLK_WIPE, CommandSignature, EXIT_SERVICES, FdTable, KernelSignature, LINUX_REBOOT_CMD, LINUX_REBOOT_MAGIC1, PathSignature,
     RENAME_SERVICES, UNLINK_SERVICES, any_match, arg, compile_all, descendants, exec_info, file_events, label, name,
     ok, path_of, s32, to_int, u32,
 )
@@ -281,42 +281,87 @@ class KillsProcesses(KernelSignature):
 
 
 class Daemonize(KernelSignature):
-    """fork, setsid in the child, chdir("/") and stdio pointed at /dev/null:
-    a program detaching itself from the terminal and its parent, as a
-    daemon or a bot does at start."""
+    """fork, setsid in the child, chdir("/") and stdio pointed at /dev/null
+    or closed, the parent gone as soon as it has forked: a program
+    detaching itself from the terminal and its parent, as a daemon or a
+    bot does at start. The steps are spread over the fork -- chdir("/")
+    before it, setsid after -- so a child starts with its parent's, and
+    is reported for the ones it adds."""
 
     name = "linux_daemonize"
-    description = "Detaches into the background as a daemon (fork, setsid, stdio to /dev/null)"
+    description = "Detaches into the background as a daemon (fork, setsid, stdio to /dev/null or closed)"
     severity = 1
     categories = ["generic"]
     ttps = ["T1543"]
-    filter_apinames = FdTable.APIS | {"setsid"}
+    filter_apinames = FdTable.APIS | {"setsid"} | EXIT_SERVICES
+    # Calls of the ones seen here a parent may make between its fork and
+    # its exit and still have "exited right after": closing what it had open.
+    PARENT_CALLS = 4
 
     def __init__(self, *args, **kwargs):
         KernelSignature.__init__(self, *args, **kwargs)
         self.fds = FdTable()
-        self.steps = {}
+        self.steps = {}         # pid -> every step in effect for it, its parent's included
+        self.own = {}           # pid -> the steps it took itself
+        self.closed = {}        # pid -> which of fds 0, 1, 2 it closed
+        self.forked = {}        # pid -> [children, calls since the last fork]
+        self.labels = {}
+
+    def _step(self, pid, step):
+        # One its parent took already is in effect, not taken again: a
+        # daemon's child closing fd 0 closes a socket that landed there.
+        steps = self.steps.setdefault(pid, set())
+        if step not in steps:
+            steps.add(step)
+            self.own.setdefault(pid, set()).add(step)
 
     def on_call(self, call, process):
         pid = process.get("process_id")
-        self.fds.feed(call, pid)
         service = name(call)
-        steps = self.steps.setdefault(pid, set())
+        # stdio from before the trace is in no table; a file or socket the
+        # process opened onto 0-2 itself is
+        inherited_stdio = service == "close" and self.fds.get(pid, arg(call, "fd")) is None
+        self.fds.feed(call, pid)
+        self.labels[pid] = label(process)
+        since = self.forked.get(pid)
+        if service == "kernel_clone":
+            child = to_int(arg(call, "ProcessId", "NewPid"))
+            if child is None or child == pid or "CLONE_THREAD" in str(arg(call, "Flags") or ""):
+                return None
+            # The session, the working directory and stdio are inherited.
+            self.steps.setdefault(child, set()).update(self.steps.get(pid, ()))
+            self.forked[pid] = [(since[0] if since and since[1] == 0 else []) + [child], 0]
+            return None
+        if service in EXIT_SERVICES:
+            # a thread's exit is not the process's
+            if since and str(call.get("thread_id")) in (str(pid), "None") and since[1] <= self.PARENT_CALLS:
+                for child in since[0]:
+                    self.steps.setdefault(child, set()).add("parent exited after fork")
+            self.forked.pop(pid, None)
+            return None
+        if since:
+            since[1] += 1
         if service == "setsid" and ok(call):
-            steps.add("setsid")
-        elif service == "chdir" and self.fds.cwd.get(pid) == "/":
-            steps.add("chdir /")
+            self._step(pid, "setsid")
+        elif service == "chdir" and ok(call) and self.fds.cwd.get(pid) == "/":
+            self._step(pid, "chdir /")
         elif service in ("dup2", "dup3") and ok(call):
             entry = self.fds.get(pid, arg(call, "newfd")) or {}
             if entry.get("path") == "/dev/null" and s32(arg(call, "newfd")) in (0, 1, 2):
-                steps.add("stdio /dev/null")
-        self.labels = getattr(self, "labels", {})
-        self.labels[pid] = label(process)
+                self._step(pid, "stdio /dev/null")
+        elif inherited_stdio and ok(call) and s32(arg(call, "fd")) in (0, 1, 2):
+            closed = self.closed.setdefault(pid, set())
+            closed.add(s32(arg(call, "fd")))
+            if len(closed) == 3:
+                self._step(pid, "stdio closed")
         return None
 
     def on_complete(self):
-        for pid, steps in self.steps.items():
-            if "setsid" in steps and len(steps) >= 2:
+        for pid, own in sorted(self.own.items()):
+            steps = self.steps.get(pid, set())
+            # A new session and at least one more step, one of them its
+            # own: a process that inherited them all is the daemon's child.
+            if own and "setsid" in steps and len(steps) >= 2:
                 self.data.append({"steps": ", ".join(sorted(steps)), "process": self.labels.get(pid, pid)})
         return bool(self.data)
 

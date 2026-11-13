@@ -3,7 +3,7 @@
 
 from modules.signatures.drakvuf_utils import (
     HOME, FdTable, KernelSignature, PathSignature, CommandSignature, arg, compile_all, any_match, endpoint,
-    ip_kind, label, name, ok, path_of, payload,
+    ip_kind, label, name, ok, path_of, payload, process_tool, ret, to_int,
 )
 
 
@@ -134,13 +134,88 @@ class ProcessDiscovery(KernelSignature):
         return bool(self.data) or bool(self.hits())
 
 
+class ProcKillerScan(KernelSignature):
+    """/proc walked again and again by one process, each time through
+    other processes' exe links, command lines or stat: the loop of a bot's
+    killer (Mirai's killer.c and every descendant's), which finds
+    competing malware and whatever holds the ports it wants, and of a
+    watchdog guarding its own processes. ps, top, pgrep and their kin walk
+    /proc too -- once per run, or by a name this leaves out."""
+
+    name = "linux_proc_killer_scan"
+    description = "Sweeps /proc repeatedly, inspecting every process's executable or command line (competitor killer or watchdog loop)"
+    severity = 3
+    categories = ["bot", "discovery"]
+    ttps = ["T1057", "T1489"]
+    filter_apinames = FdTable.APIS | {"getdents64", "getdents", "readdir", "readlink", "readlinkat"}
+    SWEEPS = 5
+    PIDS = 20
+    _OPENS = frozenset(("open", "openat", "openat2", "readlink", "readlinkat"))
+    _FILES = frozenset(("cmdline", "stat", "status", "maps", "comm"))
+
+    def __init__(self, *args, **kwargs):
+        KernelSignature.__init__(self, *args, **kwargs)
+        self.fds = FdTable()
+        self.opened = {}        # pid -> times /proc was opened
+        self.listed = {}        # pid -> times a listing of /proc reached its end
+        self.exes = {}          # pid -> the pids whose exe it resolved or opened
+        self.others = {}        # pid -> the pids whose cmdline, stat... it opened
+        self.labels = {}
+
+    def on_call(self, call, process):
+        pid = process.get("process_id")
+        self.fds.feed(call, pid)
+        if process_tool(process):
+            return None
+        service = name(call)
+        times = 1 + (to_int(call.get("repeated")) or 0)
+        if service in ("getdents64", "getdents", "readdir"):
+            # 0 is the end of the directory: one whole pass over it, for a
+            # process that rewinds an fd it keeps instead of reopening
+            if ret(call) == 0 and (self.fds.get(pid, arg(call, "fd")) or {}).get("path") == "/proc":
+                self.listed[pid] = self.listed.get(pid, 0) + times
+            return None
+        if service not in self._OPENS:
+            return None
+        # i386 and static programs say open/readlink, x64 libcs openat/readlinkat
+        path = path_of(call, self.fds.cwd.get(pid)) or ""
+        if path == "/proc":
+            if service.startswith("open") and ok(call):
+                self.opened[pid] = self.opened.get(pid, 0) + times
+                self.labels[pid] = label(process)
+            return None
+        parts = path.split("/")
+        # whether it is there or not: a kernel thread's exe is ENOENT
+        if len(parts) == 4 and parts[1] == "proc" and parts[2].isdigit() and int(parts[2]) != pid:
+            if parts[3] == "exe":
+                self.exes.setdefault(pid, set()).add(parts[2])
+            elif parts[3] in self._FILES and service.startswith("open"):
+                self.others.setdefault(pid, set()).add(parts[2])
+            self.labels[pid] = label(process)
+        return None
+
+    def on_complete(self):
+        for pid in sorted(self.labels):
+            sweeps = max(self.opened.get(pid, 0), self.listed.get(pid, 0))
+            exes, others = len(self.exes.get(pid, ())), len(self.others.get(pid, ()))
+            if sweeps < self.SWEEPS or max(exes, others) < self.PIDS:
+                continue
+            self.data.append({"process": self.labels[pid], "proc_sweeps": sweeps, "exe_links_of_processes": exes,
+                              "cmdline_or_stat_of_processes": others})
+        return bool(self.data)
+
+
 class UserDiscovery(_Survey):
-    """passwd is read by every lookup of a user name, so it counts only
-    with something else: the login records, group file, or a command."""
+    """passwd is read by every lookup of a user name (curl's and wget's
+    for the home directory, ls -l's for an owner), so it counts, and is
+    listed, only for a process with something else: the login records,
+    the group file, or a command. And these are files to read: rm's stat
+    of the wtmp it deletes is log tampering, not a look at who logged in."""
 
     name = "linux_user_discovery"
     description = "Enumerates users, groups and logged-in sessions"
     ttps = ["T1033", "T1087", "T1087.001"]
+    kinds = ("read",)
     min_hits = 2
     paths = (r"^/(?:var/)?run/utmp$", r"^/var/log/(?:wtmp|lastlog|btmp)$", r"^/etc/group$", r"^/etc/sudoers$",
              r"^/home/?$", r"^/etc/passwd$")
@@ -148,8 +223,22 @@ class UserDiscovery(_Survey):
                 r"(?:cat|grep|awk|cut)\s+.*/etc/(?:passwd|group|sudoers)")
 
     def on_complete(self):
-        return any("command" in e for e in self.data) or \
-            bool(self.over_threshold(self.min_hits, ignore=("/etc/passwd",)))
+        if not any("command" in e for e in self.data) and \
+                not self.over_threshold(self.min_hits, ignore=("/etc/passwd",)):
+            return False
+        # passwd alone says nothing of its reader: drop it, and its call mark
+        others = {e.get("process") for e in self.data if e.get("command") or e.get("file") not in (None, "/etc/passwd")}
+        kept, skip = [], False
+        for entry in self.data:
+            if entry.get("type") == "call":
+                if not skip:
+                    kept.append(entry)
+                continue
+            skip = entry.get("file") == "/etc/passwd" and entry.get("process") not in others
+            if not skip:
+                kept.append(entry)
+        self.data[:] = kept
+        return True
 
 
 class SecuritySoftwareDiscovery(_Survey):

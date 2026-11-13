@@ -50,6 +50,21 @@ class AmsiEnumeration(Signature):
         )
 
         if key_name and "software\\microsoft\\amsi" in str(key_name).lower():
+            # AmsiInitialize, which every script host (wscript, cscript,
+            # powershell) and the CLR run at start, opens Providers and
+            # Providers2 read-only and enumerates them: that is AMSI being
+            # used, not probed. What is left is a key opened for writing or
+            # deletion, and any other AMSI key (a provider's own).
+            access = self.get_argument(call, "DesiredAccess") or self.get_argument(call, "samDesired") or "0"
+            try:
+                access = int(str(access), 16)
+            except ValueError:
+                access = 0
+            # KEY_SET_VALUE | KEY_CREATE_SUB_KEY | KEY_CREATE_LINK | DELETE | WRITE_DAC |
+            # WRITE_OWNER | MAXIMUM_ALLOWED | GENERIC_ALL | GENERIC_WRITE
+            writes = access & 0x520D0026
+            if str(key_name).lower().rstrip("\\").endswith(("\\amsi\\providers", "\\amsi\\providers2")) and not writes:
+                return
             proc_name = process.get("process_name", "unknown")
             pid = process.get("process_id", "unknown")
             event_msg = f"{proc_name} (PID: {pid}) probed AMSI registry '{key_name}'"

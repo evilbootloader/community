@@ -2,8 +2,8 @@
 # and a program that copies itself to other hosts.
 
 from modules.signatures.drakvuf_utils import (
-    CommandSignature, FdTable, KernelSignature, PathSignature, any_match, arg, compile_all, endpoint, exec_info,
-    ip_kind, label, name, ok, path_of, to_int,
+    CommandSignature, FdTable, KernelSignature, PathSignature, SENDFILE_SERVICES, any_match, arg, compile_all,
+    endpoint, exec_info, ip_kind, label, name, ok, path_of, to_int,
 )
 
 
@@ -52,7 +52,7 @@ class SelfPropagation(KernelSignature):
     confidence = 60
     categories = ["lateral", "network"]
     ttps = ["T1570", "T1105"]
-    filter_apinames = FdTable.APIS | {"read", "pread64", "sendfile", "sock_sendmsg"}
+    filter_apinames = FdTable.APIS | {"read", "pread64", "sock_sendmsg"} | SENDFILE_SERVICES
 
     def __init__(self, *args, **kwargs):
         KernelSignature.__init__(self, *args, **kwargs)
@@ -65,7 +65,8 @@ class SelfPropagation(KernelSignature):
         self.fds.feed(call, pid)
         service = name(call)
         image = process.get("module_path") or ""
-        if service in ("read", "pread64", "sendfile") and ok(call):
+        # x64's sendfile is sendfile64 (out_fd, in_fd, offset, count); i386 has both
+        if (service in ("read", "pread64") or service in SENDFILE_SERVICES) and ok(call):
             fd = arg(call, "fd", "in_fd")
             path = (self.fds.get(pid, fd) or {}).get("path") or ""
             if path in ("/proc/self/exe", "/proc/{}/exe".format(pid)) or (image and path == image):

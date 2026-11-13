@@ -2,11 +2,16 @@
 # command lines, and the fd/socket state of the syscalls around an exec.
 
 import posixpath
+import re
 
 from modules.signatures.drakvuf_utils import (
-    AF_INET, AF_INET6, CHMOD_SERVICES, INTERPRETERS, SHELLS, CommandSignature, FdTable, KernelSignature, any_match, arg, base,
-    compile_all, exec_info, interpreter_name, ip_kind, label, name, ok, path_of, s32, to_int,
+    AF_INET, AF_INET6, ENOEXEC, EXECVE_SERVICES, INTERPRETERS, SHELLS, CommandSignature, FdTable, FileLineage,
+    KernelSignature, any_match, chmod_x_targets, compile_all, downloads, errno_of, exec_cwd, exec_info,
+    interpreter_name, ip_kind, label, name, path_of, resolve, script_of,
 )
+
+_ARCH_NAME = re.compile(r"(?:^|[./_-])(?:arm[4-7]?l?|armv\d\w*|mips(?:el|64)?|mpsl|m68k|ppc|powerpc|sh4|spc|sparc|"
+                        r"i[3-6]86|x86(?:_64)?|amd64|aarch64|arc|riscv\d*)$", re.I)
 
 
 class SuspiciousShellCommand(CommandSignature):
@@ -53,7 +58,9 @@ class PayloadDownload(CommandSignature):
 
 class MultiArchDownload(CommandSignature):
     """IoT botnet loaders fetch one build per CPU architecture and run each
-    until one works (Mirai, Gafgyt, Mozi droppers)."""
+    until one works (Mirai, Gafgyt, Mozi droppers). This one goes by the
+    builds' names; linux_download_execute_loop by the loop, whatever the
+    files are called."""
 
     name = "linux_multi_arch_download"
     description = "Downloads builds for several CPU architectures (IoT botnet loader)"
@@ -89,49 +96,157 @@ class BusyboxProbe(CommandSignature):
     commands = (r"(?:^|[/\s])busybox\s+[A-Z]{4,}\b",)
 
 
+class DownloadExecuteLoop(KernelSignature):
+    """Several files fetched from one directory of one server, each made
+    executable: a loader trying one payload after another until one runs.
+    Where linux_multi_arch_download knows the builds by their names (mips,
+    arm7...), this is the loop itself, so random names match too; a loader
+    with architecture names matches both, and `architecture_names` here
+    says how many of its files the other signature is about."""
+
+    name = "linux_download_execute_loop"
+    description = "Downloads several payloads from one server in a loop and makes each executable"
+    severity = 3
+    categories = ["dropper", "bot"]
+    ttps = ["T1105", "T1059", "T1059.004"]
+    filter_apinames = {"do_execveat_common"}
+    URLS = 3
+
+    def __init__(self, *args, **kwargs):
+        KernelSignature.__init__(self, *args, **kwargs)
+        self.urls = {}          # (host, port, directory) -> {url: tools}
+        self.outputs = {}       # (host, port, directory) -> {output file: urls}
+        self.chmods = 0
+
+    def on_call(self, call, process):
+        info = exec_info(call)
+        if info is None:
+            return None
+        cwd = exec_cwd(info)
+        for found in downloads(info["cmdline"]):
+            key = (found["host"], found["port"], found["directory"])
+            self.urls.setdefault(key, {}).setdefault(found["url"], set()).add(found["tool"])
+            self.outputs.setdefault(key, {}).setdefault(resolve(found["output"], cwd), set()).add(found["url"])
+        self.chmods += len(chmod_x_targets(info["cmdline"]))
+        return None
+
+    def on_complete(self):
+        if self.chmods < self.URLS:
+            return False
+        for (host, port, directory), urls in sorted(self.urls.items(), key=lambda kv: -len(kv[1])):
+            if len(urls) < self.URLS:
+                continue
+            shared = max(self.outputs[(host, port, directory)].items(), key=lambda kv: len(kv[1]))
+            entry = {"server": host if port is None else "{}:{}".format(host, port), "directory": directory,
+                     "urls": len(urls), "made_executable": self.chmods,
+                     "urls_tried_with_two_tools": sum(1 for tools in urls.values() if len(tools) > 1),
+                     "architecture_names": sum(1 for url in urls if _ARCH_NAME.search(posixpath.basename(url))),
+                     "examples": sorted(urls)[:5]}
+            if len(shared[1]) > 1:
+                entry["urls_saved_as_one_file"] = len(shared[1])
+                entry["file"] = shared[0]
+            self.data.append(entry)
+        return bool(self.data)
+
+
+class ExecFormatErrorLoop(KernelSignature):
+    """execve failing with ENOEXEC in several processes: files that are not
+    programs for this machine -- another architecture's build, a truncated
+    download, an error page saved as the payload -- run one after another.
+    A shell then runs the file itself as a script (`sh ./x`), which is
+    reported with it."""
+
+    name = "linux_exec_format_error_loop"
+    description = "Repeatedly tries to run files the kernel rejects as not executable (wrong-architecture or broken payloads)"
+    severity = 2
+    categories = ["dropper", "bot"]
+    ttps = ["T1204", "T1204.002"]
+    filter_apinames = set(EXECVE_SERVICES) | {"do_execveat_common", "chdir", "kernel_clone"}
+    PROCESSES = 2
+
+    def __init__(self, *args, **kwargs):
+        KernelSignature.__init__(self, *args, **kwargs)
+        self.fds = FdTable()
+        self.failed = {}        # pid -> label
+        self.files = set()
+        self.fallbacks = {}     # command line -> times
+
+    def on_call(self, call, process):
+        pid = process.get("process_id")
+        self.fds.feed(call, pid)
+        if name(call) in EXECVE_SERVICES:
+            if errno_of(call) == ENOEXEC:
+                self.failed[pid] = label(process)
+                # the syscall plugin prints execve's filename from DRAKVUF's
+                # fix of its argument table on; before, nothing
+                path = path_of(call, self.fds.cwd.get(pid))
+                if path:
+                    self.files.add(path)
+            return None
+        info = exec_info(call)
+        if info is not None and pid in self.failed and script_of(info):
+            self.fallbacks[info["cmdline"]] = self.fallbacks.get(info["cmdline"], 0) + 1
+        return None
+
+    def on_complete(self):
+        if len(self.failed) < self.PROCESSES:
+            return False
+        entry = {"exec_format_errors": len(self.failed),
+                 "processes": [who for _, who in sorted(self.failed.items())[:10]]}
+        if self.files:
+            entry["files"] = sorted(self.files)[:10]
+        if self.fallbacks:
+            entry["shell_fallbacks"] = {cmd: n for cmd, n in sorted(self.fallbacks.items(), key=lambda kv: -kv[1])[:5]}
+        self.data.append(entry)
+        return True
+
+
 class ChmodThenExec(KernelSignature):
     """A file the sample made executable and then ran. The file need not be
-    its own: chmod +x of something it downloaded is the same step."""
+    its own: chmod +x of something it downloaded is the same step. Nor
+    need it still have the name it was made executable under (`chmod +x a;
+    mv a b; ./b`), or be run by its own name: a shell that gets ENOEXEC
+    for `./b` runs `/bin/sh ./b`, and that exec is all procmon records."""
 
     name = "linux_chmod_then_exec"
     description = "Makes a file executable and runs it"
     severity = 2
     categories = ["execution", "dropper"]
     ttps = ["T1222", "T1222.002", "T1204", "T1204.002"]
-    filter_apinames = set(CHMOD_SERVICES) | FdTable.APIS | {"do_execveat_common"}
-    _COMMAND = compile_all((r"chmod\s+(?:-\S+\s+)*(?:[ugoa]*\+[rwX]*x[rwX]*|[0-7]*[1357][0-7]{0,2})\s+(\S+)",))
+    filter_apinames = set(FileLineage.APIS) | set(EXECVE_SERVICES)
 
     def __init__(self, *args, **kwargs):
         KernelSignature.__init__(self, *args, **kwargs)
         self.fds = FdTable()
-        self.made_executable = {}
+        self.files = FileLineage(self.fds)
+
+    def _ran(self, path, how, command, process):
+        by = (self.files.get(path) or {}).get("made_executable_by")
+        if not by:
+            return False
+        self.tally({"executed": path, "how": how, "command": command, "made_executable_by": by.split(" (")[0]}, process)
+        return True
 
     def on_call(self, call, process):
         pid = process.get("process_id")
         self.fds.feed(call, pid)
-        service = name(call)
-        if service in CHMOD_SERVICES and ok(call):
-            mode = to_int(arg(call, "mode"))
-            if mode is not None and mode & 0o111:
-                if service == "fchmod":
-                    path = (self.fds.get(pid, arg(call, "fd")) or {}).get("path")
-                else:
-                    path = path_of(call, self.fds.cwd.get(pid))
-                if path:
-                    self.made_executable[path] = label(process)
+        if name(call) in EXECVE_SERVICES:
+            # a failed exec: procmon has no record of it, the syscall has its
+            # filename (once DRAKVUF prints it)
+            path = path_of(call, self.fds.cwd.get(pid))
+            if path and errno_of(call):
+                self._ran(path, "exec failed", path, process)
             return None
         info = exec_info(call)
-        if info is None:
-            return None
-        match = self._COMMAND[0].search(info["cmdline"])
-        if match:
-            target = match.group(1)
-            cwd = self.fds.cwd.get(pid)
-            self.made_executable[posixpath.normpath(posixpath.join(cwd or "/", target))] = label(process)
-            self.made_executable[target] = label(process)
-        if info["image"] in self.made_executable:
-            self.hit({"executed": info["image"], "made_executable_by": self.made_executable[info["image"]],
-                      "process": label(process)})
+        if info is not None:
+            cwd = exec_cwd(info, self.fds.cwd.get(pid))
+            command = info["cmdline"] or info["image"]
+            if not any(self._ran(resolve(path, cwd), "exec", command, process)
+                       for path in dict.fromkeys((info["image"], info["filename"])) if path):
+                script = script_of(info)
+                if script:
+                    self._ran(resolve(script, cwd), "shell", command, process)
+        self.files.feed(call, process)
         return None
 
 

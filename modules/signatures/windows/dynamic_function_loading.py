@@ -42,9 +42,15 @@ class dynamic_function_loading(Signature):
             self.dll_loaded = True
         elif self.dll_loaded and call["api"] == "LdrGetProcedureAddress":
             self.loadctr += 1
-            self.data.append(
-                {"DynamicLoader": "%s/%s" % (self.get_argument(call, "ModuleName"), self.get_argument(call, "FunctionName"))}
-            )
+            module, function = self.get_argument(call, "ModuleName"), self.get_argument(call, "FunctionName")
+            # A monitor that names neither (DRAKVUF's apimon gives the
+            # module's handle, and the name only where it could read it):
+            # counted, but "None/None" is no entry worth listing
+            if function and str(function).startswith("0x"):
+                function = None  # the address of the name, not the name
+            if not module and not function:
+                return
+            self.data.append({"DynamicLoader": "%s/%s" % (module, function)})
             if self.pid:
                 self.mark_call()
 

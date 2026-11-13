@@ -12,7 +12,7 @@ from modules.signatures.drakvuf_utils import (
     AF_INET, AF_INET6, AF_PACKET, CommandSignature, FdTable, IP_HDRINCL, IPPROTO_ICMP, IPPROTO_ICMPV6,
     KernelSignature, PACKET_ADD_MEMBERSHIP, SIOCSIFFLAGS, SO_ATTACH_BPF, SO_ATTACH_FILTER, SOCK_PACKET, SOCK_RAW,
     SOL_IP, SOL_PACKET, SOL_SOCKET, any_match, arg, compile_all, contacted_names, dns_query_name, domain_in,
-    endpoint, exec_info, ip_kind, label, name, ok, payload, plugin, to_int, u32,
+    downloads, endpoint, exec_info, ip_kind, label, name, ok, payload, plugin, to_int, u32,
 )
 
 _SEND = ("sock_sendmsg",)
@@ -58,6 +58,78 @@ class HardcodedDnsResolver(KernelSignature):
                 entry["query"] = query[0]
             self.hit(entry)
         return None
+
+
+class AlternativeDnsRoot(KernelSignature):
+    """A name under a top-level domain the ICANN root does not have:
+    OpenNIC's (.dyn, .geek, .libre...), Namecoin's .bit, Emercoin's .coin,
+    .emc, .lib and .bazar. Only resolvers of those roots answer for them,
+    so the program carries its own, and no registrar can take the name
+    away: command-and-control addresses of Mirai's descendants, Necurs,
+    Dimnie and others."""
+
+    name = "linux_alternative_dns_root"
+    description = "Resolves a name under an alternative DNS root (OpenNIC, Namecoin, Emercoin): takedown-resistant command and control"
+    severity = 3
+    categories = ["network", "command"]
+    ttps = ["T1568", "T1071", "T1071.004"]
+    filter_apinames = {"sock_sendmsg"}
+    ROOTS = {"OpenNIC": ("bbs", "chan", "cyb", "dyn", "epic", "geek", "gopher", "indy", "libre", "neo", "null", "o",
+                         "oss", "oz", "parody", "pirate"),
+             "Namecoin": ("bit",), "Emercoin": ("coin", "emc", "lib", "bazar")}
+    _TLD = {tld: root for root, tlds in ROOTS.items() for tld in tlds}
+
+    def on_call(self, call, process):
+        ep = endpoint(call)
+        if not ep or ep[2] != 53 or not _is_send(call):
+            return None
+        query = dns_query_name(payload(call), tcp=ep[0] == "TCP")
+        if not query or "." not in query[0]:
+            return None
+        root = self._TLD.get(query[0].rsplit(".", 1)[-1])
+        if root:
+            self.hit({"query": query[0], "root": root, "process": label(process)})
+        return None
+
+
+class DnsResolverRotation(KernelSignature):
+    """One name asked of several public DNS servers directly, over and
+    over: a list of resolvers built into the program and walked until one
+    answers, as a bot does for its command-and-control name."""
+
+    name = "linux_dns_resolver_rotation"
+    description = "Asks several DNS servers of its own for the same name, repeatedly"
+    severity = 2
+    categories = ["network", "command"]
+    ttps = ["T1568", "T1008", "T1071", "T1071.004"]
+    filter_apinames = {"sock_sendmsg"}
+    RESOLVERS = 3
+    QUERIES = 10
+
+    def __init__(self, *args, **kwargs):
+        KernelSignature.__init__(self, *args, **kwargs)
+        self.names = {}
+
+    def on_call(self, call, process):
+        ep = endpoint(call)
+        # A private address is the network's own resolver, the loopback
+        # ones the system's.
+        if not ep or ep[2] != 53 or not _is_send(call) or ip_kind(ep[1]) != "public":
+            return None
+        query = dns_query_name(payload(call), tcp=ep[0] == "TCP")
+        if query:
+            seen = self.names.setdefault(query[0], {"resolvers": set(), "queries": 0, "processes": set()})
+            seen["resolvers"].add(ep[1])
+            seen["queries"] += 1 + (to_int(call.get("repeated")) or 0)
+            seen["processes"].add(label(process))
+        return None
+
+    def on_complete(self):
+        for query, seen in sorted(self.names.items(), key=lambda kv: -kv[1]["queries"]):
+            if len(seen["resolvers"]) >= self.RESOLVERS and seen["queries"] >= self.QUERIES:
+                self.data.append({"query": query, "resolvers": len(seen["resolvers"]), "queries": seen["queries"],
+                                  "examples": sorted(seen["resolvers"])[:10], "process": ", ".join(sorted(seen["processes"])[:5])})
+        return bool(self.data)
 
 
 class DnsOverHttps(KernelSignature):
@@ -462,7 +534,8 @@ class ListeningPort(KernelSignature):
         if plugin(call) != "unixsocketmon" or name(call) not in ("listen", "accept"):
             return None
         local = call.get("localip")
-        if local and ip_kind(local) != "loopback" or local in ("0.0.0.0", "::"):
+        # 0.0.0.0 and :: ("unspecified") are every address, the reachable ones too
+        if local and ip_kind(local) != "loopback":
             self.hit({"listening": "{}:{}".format(local, call.get("localport")), "process": label(process)})
         return None
 
@@ -471,7 +544,9 @@ class SingleInstanceLock(KernelSignature):
     """How a Linux program makes sure it runs once, as a Windows one does
     with a mutex: a fixed loopback port bound and listened on (Mirai binds
     127.0.0.1:48101 and kills whoever holds it), an abstract UNIX socket
-    name, or an exclusive non-blocking flock on a pid file."""
+    name, or an exclusive non-blocking flock on a pid file. A port bound
+    on every address (0.0.0.0) is a service others can reach, whatever
+    else it is for: linux_listening_port's."""
 
     name = "linux_single_instance_lock"
     description = "Ensures a single running instance (loopback port, abstract socket or lock file)"
@@ -521,7 +596,7 @@ class TorUsage(KernelSignature):
         ep = endpoint(call)
         if not ep:
             return None
-        if _is_connect(call) and ip_kind(ep[1]) == "loopback" and ep[2] in (9050, 9150):
+        if _is_connect(call) and ip_kind(ep[1]) in ("loopback", "unspecified") and ep[2] in (9050, 9150):
             self.hit({"socks": "{}:{}".format(ep[1], ep[2]), "process": label(process)})
         elif _is_send(call) and self._ONION.search(payload(call)):
             self.hit({"onion": self._ONION.search(payload(call)).group(0).decode(), "process": label(process)})
@@ -578,6 +653,65 @@ class SuspiciousServiceDomains(KernelSignature):
             domain = domain_in(host, self.DOMAINS)
             if domain:
                 self.hit({"domain": host, "via": how, "process": label(process)})
+        return None
+
+
+class DownloadSpoofedUserAgent(KernelSignature):
+    """wget or curl told to send a web browser's User-Agent: the request
+    is to pass for a person's, to a server that turns scanners and
+    sandboxes away by it or to a proxy's log."""
+
+    name = "linux_download_spoofed_user_agent"
+    description = "Downloads with wget or curl under a web browser's User-Agent"
+    severity = 2
+    categories = ["network", "stealth"]
+    ttps = ["T1036", "T1071", "T1071.001"]
+    filter_apinames = {"do_execveat_common"}
+    # wget's -U and curl's -A; each has the other's letter for something else
+    _AGENT = {"wget": re.compile(r"\s(?:-[a-zA-Z]*U\s*|--user-agent[=\s]\s*|--header[=\s]\s*['\"]?User-Agent:\s*)(.+)", re.I),
+              "curl": re.compile(r"\s(?:-[a-zA-Z]*A\s*|--user-agent[=\s]\s*|(?:-H|--header)[=\s]\s*['\"]?User-Agent:\s*)(.+)", re.I)}
+    # procmon joins argv with spaces: the agent ends where the next option or the URL starts
+    _END = re.compile(r"['\"]?\s+(?:-{1,2}[a-zA-Z]|(?:https?|ftp)://)|['\"]\s*$")
+    _BROWSER = re.compile(r"^['\"]?(?:Mozilla/\d|Opera/\d)|\b(?:Chrome|Firefox|Safari|MSIE|Trident|Edge?|OPR|AppleWebKit|Gecko)/[\d.]+", re.I)
+
+    def on_call(self, call, process):
+        info = exec_info(call)
+        if info is None:
+            return None
+        for tool in dict.fromkeys(found["tool"] for found in downloads(info["cmdline"])):
+            match = self._AGENT[tool].search(info["cmdline"]) if tool in self._AGENT else None
+            if not match:
+                continue
+            agent = self._END.split(match.group(1), maxsplit=1)[0].strip("'\" ")
+            if self._BROWSER.search(agent):
+                self.tally({"tool": tool, "user_agent": agent}, process)
+        return None
+
+
+class DownloadIpLiteralPort(KernelSignature):
+    """A download from an address, not a name, on a port no web or FTP
+    server is usually on: a payload server stood up on a compromised or
+    rented host for the campaign."""
+
+    name = "linux_download_ip_literal_port"
+    description = "Downloads from a bare IP address on a non-standard port with a command-line tool"
+    severity = 2
+    categories = ["network", "dropper"]
+    ttps = ["T1105", "T1571"]
+    filter_apinames = {"do_execveat_common"}
+    USUAL_PORTS = frozenset((80, 443, 8080, 21))
+
+    def on_call(self, call, process):
+        info = exec_info(call)
+        if info is None:
+            return None
+        for found in downloads(info["cmdline"]):
+            # an address others can be reached at: not a name, not this host
+            if found["port"] is None or found["port"] in self.USUAL_PORTS or \
+                    ip_kind(found["host"]) not in ("public", "private", "linklocal"):
+                continue
+            host = "[{}]".format(found["host"]) if ":" in found["host"] else found["host"]
+            self.tally({"server": "{}:{}".format(host, found["port"]), "tool": found["tool"]}, process, field="downloads")
         return None
 
 

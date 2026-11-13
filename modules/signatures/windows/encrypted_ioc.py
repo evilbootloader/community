@@ -53,6 +53,16 @@ class EncryptedIOC(Signature):
         dedup = list()
         extracted_data = False
         for potential_ioc in self.iocs:
+            # A hashed buffer is mostly binary (a key block, a ciphertext),
+            # and any run of bytes with a dot in it reads as a host name:
+            # only a buffer that is printable ASCII text can name an IOC.
+            if (
+                not potential_ioc
+                or not isinstance(potential_ioc, str)
+                or "\\x" in potential_ioc
+                or not (potential_ioc.isascii() and potential_ioc.isprintable())
+            ):
+                continue
             for entry in matches:
                 all_matches = re.findall(entry, potential_ioc)
                 if all_matches:

@@ -22,7 +22,7 @@ class LinuxDeletesFiles(Signature):
     mbcs += ["OC0001", "C0047"]  # micro-behaviour
 
     # truncating makes file empty, take as a form of deletion
-    filter_apinames = {"truncate", "ftruncate", "unlink", "unlinkat"} | FdTable.APIS
+    filter_apinames = {"truncate", "ftruncate", "truncate64", "ftruncate64", "unlink", "unlinkat"} | FdTable.APIS
 
     def __init__(self, *args, **kwargs):
         Signature.__init__(self, *args, **kwargs)
@@ -36,9 +36,11 @@ class LinuxDeletesFiles(Signature):
         if not ok(call):
             return None
         path = None
-        if service in ("unlink", "unlinkat", "truncate"):
+        if service in ("unlink", "unlinkat", "truncate", "truncate64"):
             path = path_of(call, self.fds.cwd.get(pid))
-        elif service == "ftruncate" and (to_int(arg(call, "length")) or 0) == 0:
+        # i386's ftruncate64 has the length in two halves
+        elif service in ("ftruncate", "ftruncate64") and not any(
+                to_int(arg(call, key)) for key in ("length", "length_lo", "length_hi")):
             path = (self.fds.get(pid, arg(call, "fd")) or {}).get("path") or arg(call, "FileName")
         elif service in OPEN_SERVICES and service != "creat" and \
                 (to_int(arg(call, "flags")) or 0) & (O_TRUNC | O_CREAT) == O_TRUNC:

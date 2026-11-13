@@ -32,6 +32,7 @@ class Suspicious_NTDLL_DiskLoad(Signature):
         Signature.__init__(self, *args, **kwargs)
         self.ret = False
         self.filehandle = ""
+        self.opened = False
         self.mapped = False
 
     def on_call(self, call, process):
@@ -40,30 +41,47 @@ class Suspicious_NTDLL_DiskLoad(Signature):
             if filename and filename.lower().endswith(r"\system32\ntdll.dll"):
                 filehandle = self.get_argument(call, "FileHandle")
                 self.filehandle = filehandle
+                self.opened = True
+                self.mark_call()
+                # The open alone is no load: the WoW64 loader opens
+                # system32\ntdll.dll (READ_CONTROL, nothing read or mapped)
+                # at the start of every 32-bit process. Reading the file, or
+                # mapping it and making the copy writable, is.
+
+        # The handle of the open where the monitor logs the handle itself;
+        # one that logs the address it was written to (DRAKVUF's apimon)
+        # ties the later calls to the file by its name.
+        if call["api"] == ("NtReadFile") and self.opened:
+            filehandle = self.get_argument(call, "FileHandle")
+            handlename = self.get_argument(call, "HandleName") or ""
+            if "ntdll.dll" in handlename.lower() and (
+                filehandle == self.filehandle or handlename.lower().endswith("\\ntdll.dll")
+            ):
                 self.mark_call()
                 self.ret = True
 
-        if call["api"] == ("NtReadFile"):
+        if call["api"] == ("NtCreateSection") and self.opened:
             filehandle = self.get_argument(call, "FileHandle")
-            handlename = self.get_argument(call, "HandleName")
-            if self.filehandle and filehandle == self.filehandle and handlename and "ntdll.dll" in handlename.lower():
-                self.mark_call()
-
-        if call["api"] == ("NtCreateSection"):
-            filehandle = self.get_argument(call, "FileHandle")
-            filename = self.get_argument(call, "FileName")
-            if filehandle == self.filehandle and "ntdll.dll" in filename.lower():
+            filename = self.get_argument(call, "FileName") or ""
+            if filehandle == self.filehandle or filename.lower().endswith("\\ntdll.dll"):
                 self.mapped = True
                 self.mark_call()
 
         if call["api"] == ("NtProtectVirtualMemory"):
             if self.mapped:
+                # The module, where the monitor names it (capemon); the
+                # mapped copy has no module name of its own otherwise
                 modulename = self.get_argument(call, "ModuleName")
-                if modulename and modulename.lower() == "ntdll.dll":
+                if not modulename or modulename.lower() == "ntdll.dll":
                     protection = self.get_argument(call, "NewAccessProtection")
+                    try:
+                        protection = int(str(protection), 16)
+                    except ValueError:
+                        protection = 0
                     # 0x40 PAGE_EXECUTE_READWRITE, 0x80 PAGE_EXECUTE_WRITECOPY, 0x04 PAGE_READWRITE
-                    if protection in ["0x00000040", "0x00000080", "0x00000004"]:
+                    if protection in (0x40, 0x80, 0x04):
                         self.mark_call()
+                        self.ret = True
 
     def on_complete(self):
         return self.ret

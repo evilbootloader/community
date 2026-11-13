@@ -4,7 +4,7 @@
 
 from modules.signatures.drakvuf_utils import (
     FdTable, KernelSignature, PathSignature, arg, compile_all, descendants, label, name, ok, path_of,
-    plugin, s32, to_int, u32,
+    plugin, process_tool, s32, to_int, u32,
 )
 
 
@@ -51,7 +51,10 @@ class AntiDebugSelfPtrace(KernelSignature):
 class AntiDebugProcfsChecks(PathSignature):
     """What a process reads of /proc to find a tracer: its parent's command
     line or executable (gdb, strace, a sandbox's agent), its own status
-    (TracerPid). The status alone is common; the parent's files are not."""
+    (TracerPid). The status alone is common; the parent's files are not.
+    A process that goes through everyone's entries -- pkill, killall, ps,
+    a bot's killer -- reads its parent's among them and is not looking at
+    its parent: linux_process_discovery's, not this."""
 
     name = "linux_antidebug_procfs_checks"
     description = "Inspects its parent process or its own tracer state in /proc (debugger detection)"
@@ -61,12 +64,35 @@ class AntiDebugProcfsChecks(PathSignature):
     kinds = ("probe",)
     require_success = False
     paths = (r"^/proc/\d+/(?:cmdline|comm|exe|status|stat|environ|cwd)$",)
+    # Processes whose entries one process looked at, from which it is a
+    # walk of /proc rather than a look at its parent.
+    WALK = 5
+
+    def __init__(self, *args, **kwargs):
+        PathSignature.__init__(self, *args, **kwargs)
+        self.inspected = {}     # pid -> the pids whose entries it looked at
+        self.checks = {}        # pid -> [(entry, call index)] on its parent
 
     def wanted(self, path, kind, call, process):
-        if not PathSignature.wanted(self, path, kind, call, process):
+        if not PathSignature.wanted(self, path, kind, call, process) or process_tool(process):
             return False
-        parent = process.get("parent_id")
-        return parent not in (None, 0, 1) and path.startswith("/proc/{}/".format(parent))
+        pid, parent = process.get("process_id"), process.get("parent_id")
+        self.inspected.setdefault(pid, set()).add(path.split("/")[2])
+        if parent not in (None, 0, 1) and path.startswith("/proc/{}/".format(parent)):
+            entry = {"file": path, "operation": kind, "process": label(process)}
+            if entry not in [e for e, _ in self.checks.setdefault(pid, [])]:
+                self.checks[pid].append((entry, self.cid))
+        # Decided at the end, when it is known whether this was a walk.
+        return False
+
+    def on_complete(self):
+        for pid, checks in self.checks.items():
+            if len(self.inspected.get(pid, ())) >= self.WALK:
+                continue
+            for entry, cid in checks[:self.MAX_DATA]:
+                self.data.append(entry)
+                self.data.append({"type": "call", "pid": pid, "cid": cid})
+        return any("file" in e for e in self.data)
 
 
 class AntiDebugTrapHandler(KernelSignature):
@@ -91,7 +117,8 @@ class AntiDebugTrapHandler(KernelSignature):
 
     def on_call(self, call, process):
         signum = s32(arg(call, "signum", "sig"))
-        if signum is None or to_int(arg(call, "act")) in (0, None) or not ok(call):
+        # i386's signal(sig, handler): SIG_DFL and SIG_IGN are 0 and 1
+        if signum is None or to_int(arg(call, "act", "handler")) in (0, 1, None) or not ok(call):
             return None
         pid = process.get("process_id")
         self.handled.setdefault(pid, set()).add(signum)
