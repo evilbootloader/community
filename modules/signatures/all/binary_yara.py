@@ -23,7 +23,10 @@ class BinaryTriggeredYARA(Signature):
     confidence = 80
     weight = 1
     enabled = True
-    categories = ["static"]
+    # "malware", as procmem_yara: the malscore counts no "static", and a file
+    # a rule names scored Clean (Snowlight, Panchan, BillGates and Sliver,
+    # 2026-11-13). 0 of 50 benign runs had a hit, 23 of 47 malicious ones.
+    categories = ["static", "malware"]
     authors = ["Yasin Tas", "Eye Security"]
     minimum = "1.3"
 

@@ -29,11 +29,30 @@ class TerminatesRemoteProcess(Signature):
 
     filter_apinames = set(["NtTerminateProcess"])
 
-    def on_call(self, call, _):
-        if self.get_argument(call, "ProcessHandle") not in ["0xffffffff", "0xffffffffffffffff", "0x00000000", "0x0000000000000000"]:
-            if self.pid:
-                self.mark_call()
-                self.data.append({"process": self.get_name_from_pid(self.pid)})
+    # NtTerminateProcess on itself: the pseudo-handle -1, or 0 (every other
+    # thread of the caller, the first half of ExitProcess).
+    _SELF = (0, 0xFFFFFFFF, 0xFFFFFFFFFFFFFFFF)
+
+    @staticmethod
+    def _number(value):
+        try:
+            return int(str(value), 16)
+        except ValueError:
+            return None
+
+    def on_call(self, call, process):
+        # As a number: DRAKVUF prints 0x0 where capemon prints 0x00000000, and
+        # every process that exits was "terminating another process".
+        if self._number(self.get_argument(call, "ProcessHandle")) in self._SELF:
+            return
+        # A real handle to itself (OpenProcess on its own pid): procmon's
+        # ExitPid names the process that ends.
+        target = self._number(self.get_argument(call, "ExitPid"))
+        if target is not None and target == process.get("process_id"):
+            return
+        if self.pid:
+            self.mark_call()
+            self.data.append({"process": self.get_name_from_pid(self.pid)})
 
     def on_complete(self):
         if self.data:

@@ -462,6 +462,61 @@ class FilelessExecution(KernelSignature):
         return None
 
 
+class NetworkPayloadToMemory(KernelSignature):
+    """What a process received from the network written into a memfd: the
+    first half of a fileless loader (Snowlight: connect, memfd_create, recv,
+    write), which linux_fileless_execution sees only once the memfd is
+    exec'd -- and a server that sends no payload never lets it get there.
+    Internet sockets only: a desktop's programs pass memfds over unix ones."""
+
+    name = "linux_network_payload_to_memory"
+    description = "Writes data received from the network into an anonymous memory file (memfd)"
+    severity = 3
+    categories = ["stealth", "network"]
+    ttps = ["T1620", "T1105", "T1027"]
+    _RECEIVE = frozenset(("recv", "recvfrom", "recvmsg", "read", "readv"))
+    _WRITE = frozenset(("write", "pwrite64", "writev", "pwritev"))
+    _COPY = frozenset(("sendfile", "sendfile64", "splice"))
+    _INET = (2, 10)   # AF_INET, AF_INET6
+    filter_apinames = FdTable.APIS | _RECEIVE | _WRITE | _COPY
+
+    def __init__(self, *args, **kwargs):
+        KernelSignature.__init__(self, *args, **kwargs)
+        self.fds = FdTable()
+        self.received = {}   # pid -> the socket it last received from
+
+    def _internet(self, pid, fd):
+        entry = self.fds.get(pid, fd) or {}
+        return entry if entry.get("kind") == "socket" and entry.get("domain") in self._INET else None
+
+    def _memfd(self, pid, fd):
+        entry = self.fds.get(pid, fd) or {}
+        return entry if entry.get("kind") == "memfd" else None
+
+    def _hit(self, process, memfd, sock):
+        peer = "{}:{}".format(sock["remoteip"], sock.get("remoteport")) if sock.get("remoteip") else None
+        self.hit({"memfd": memfd["path"], "from": peer or "an internet socket", "process": label(process)})
+
+    def on_call(self, call, process):
+        pid = process.get("process_id")
+        self.fds.feed(call, pid)
+        service = name(call)
+        if service in self._RECEIVE:
+            sock = self._internet(pid, arg(call, "sockfd", "fd"))
+            if sock is not None and ok(call) and (to_int(call.get("return")) or 0) > 0:
+                self.received[pid] = sock
+        elif service in self._WRITE:
+            memfd = self._memfd(pid, arg(call, "fd"))
+            if memfd is not None and pid in self.received and ok(call):
+                self._hit(process, memfd, self.received[pid])
+        elif service in self._COPY:
+            memfd = self._memfd(pid, arg(call, "out_fd", "fd_out"))
+            sock = self._internet(pid, arg(call, "in_fd", "fd_in"))
+            if memfd is not None and sock is not None and ok(call):
+                self._hit(process, memfd, sock)
+        return None
+
+
 class ExecutionFromUnusualPath(KernelSignature):
     """A program run from a world-writable or temporary directory, from
     under /dev or /boot, or from a hidden directory. And a file there
