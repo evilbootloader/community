@@ -32,7 +32,7 @@ class VBoxDetectProvname(Signature):
     filter_apinames = set(["WNetGetProviderNameW"])
 
     def on_call(self, call, process):
-        nettype = int(self.get_argument(call, "NetType"))
+        nettype = int(self.get_argument(call, "NetType"), 16)
         if nettype == 0x250000:
             if self.pid:
                 self.mark_call()
