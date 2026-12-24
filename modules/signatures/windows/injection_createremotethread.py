@@ -43,14 +43,16 @@ class InjectionCRT(Signature):
             self.lastprocess = process
 
         if call["api"] == "OpenProcess" and call["status"] is True:
-            if self.get_argument(call, "ProcessId") != process["process_id"]:
+            # Both as text: a program that opens itself by its PID is not
+            # another process
+            if str(self.get_argument(call, "ProcessId")) != str(process["process_id"]):
                 handle = call["return"]
                 pid = str(self.get_argument(call, "ProcessId"))
                 self.process_handles.add(handle)
                 self.process_pids.add(pid)
                 self.handle_map[handle] = pid
         elif call["api"] == "NtOpenProcess" and call["status"] is True:
-            if self.get_argument(call, "ProcessIdentifier") != process["process_id"]:
+            if str(self.get_argument(call, "ProcessIdentifier")) != str(process["process_id"]):
                 handle = self.get_argument(call, "ProcessHandle")
                 pid = str(self.get_argument(call, "ProcessIdentifier"))
                 self.process_handles.add(handle)

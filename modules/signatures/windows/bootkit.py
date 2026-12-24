@@ -4,6 +4,15 @@
 
 from lib.cuckoo.common.abstracts import Signature
 
+from modules.signatures.utils import re
+
+
+def names_a_file(path):
+    """Whether what a handle is open on is a file, a pipe or another device:
+    anything but a whole physical drive (\\Device\\Harddisk0\\DR0, which
+    \\Device\\HarddiskVolume2\\a.txt begins like)."""
+    return bool(path) and not re.match(r"\\Device\\Harddisk\d+\\|\\\?\?\\PhysicalDrive\d+$", path, re.IGNORECASE)
+
 
 class Bootkit(Signature):
     name = "bootkit"
@@ -55,6 +64,9 @@ class Bootkit(Signature):
             filename = self.get_argument(call, "FileName")
             handle = int(self.get_argument(call, "FileHandle"), 16)
             access = int(self.get_argument(call, "DesiredAccess"), 16)
+            # Just returned, so whatever had this number is closed (DRAKVUF's
+            # apimon does not report NtClose)
+            self.handles.pop(handle, None)
             # FILE_WRITE_ACCESS or GENERIC_WRITE
             if (
                 filename
@@ -76,6 +88,8 @@ class Bootkit(Signature):
                 return True
         elif call["api"] == "NtWriteFile":
             handle = int(self.get_argument(call, "FileHandle"), 16)
+            if handle in self.handles and names_a_file(self.get_argument(call, "HandleName")):
+                del self.handles[handle]
             if handle in self.handles:
                 if self.pid:
                     self.mark_call()
@@ -155,8 +169,11 @@ class PhysicalDriveAccess(Signature):
         elif call["api"] == "NtWriteFile":
             handle_name = self.get_argument(call, "HandleName")
             handle = self.get_argument(call, "FileHandle")
+            # The handle decides only where the call names nothing: its number
+            # is another file's once the drive is closed, and DRAKVUF's apimon
+            # does not report NtClose
             if (handle_name and handle_name.lower().startswith((r"\device\harddisk", r"\??\physicaldrive"))) or (
-                handle in self.physical_handles
+                not handle_name and handle in self.physical_handles
             ):
                 self.ret = True
                 self.mark_call()

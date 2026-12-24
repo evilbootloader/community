@@ -48,9 +48,10 @@ class Suspicious_NTDLL_DiskLoad(Signature):
                 # at the start of every 32-bit process. Reading the file, or
                 # mapping it and making the copy writable, is.
 
-        # The handle of the open where the monitor logs the handle itself;
-        # one that logs the address it was written to (DRAKVUF's apimon)
-        # ties the later calls to the file by its name.
+        # A later call belongs to the file by the name it carries itself, and
+        # by the handle only where it has none: the number is another file's
+        # once this one is closed, which DRAKVUF's apimon does not report. Any
+        # program that looks at ntdll.dll and then loads a DLL matched so.
         if call["api"] == ("NtReadFile") and self.opened:
             filehandle = self.get_argument(call, "FileHandle")
             handlename = self.get_argument(call, "HandleName") or ""
@@ -63,7 +64,7 @@ class Suspicious_NTDLL_DiskLoad(Signature):
         if call["api"] == ("NtCreateSection") and self.opened:
             filehandle = self.get_argument(call, "FileHandle")
             filename = self.get_argument(call, "FileName") or ""
-            if filehandle == self.filehandle or filename.lower().endswith("\\ntdll.dll"):
+            if filename.lower().endswith("\\ntdll.dll") if filename else filehandle == self.filehandle:
                 self.mapped = True
                 self.mark_call()
 

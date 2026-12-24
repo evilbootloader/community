@@ -77,6 +77,9 @@ class Virus(Signature):
         elif call["api"] == "NtCreateFile" and call["status"]:
             filename = self.get_argument(call, "FileName").lower()
             handle = int(self.get_argument(call, "FileHandle"), 16)
+            # Just returned, so whatever had this number is closed (DRAKVUF's
+            # apimon does not report NtClose)
+            self.handles.pop(handle, None)
             createdisp = int(self.get_argument(call, "CreateDisposition"), 16)
             if filename and filename.endswith(".exe") and not any(filename.endswith(ignore_exe) for ignore_exe in self.ignorelist):
                 if createdisp == 1:
@@ -87,12 +90,18 @@ class Virus(Signature):
         elif call["api"] == "NtOpenFile" and call["status"]:
             filename = self.get_argument(call, "FileName").lower()
             handle = int(self.get_argument(call, "FileHandle"), 16)
+            self.handles.pop(handle, None)
             if filename and filename.endswith(".exe"):
                 if handle not in self.handles and filename not in self.invalidated_files:
                     self.handles[handle] = filename
                     self.readfiles.add(filename)
         elif call["api"] == "NtWriteFile":
             handle = int(self.get_argument(call, "FileHandle"), 16)
+            # The number can be a pipe's by now: the file written to is the
+            # one the call itself names, where it does
+            written = (self.get_argument(call, "HandleName") or "").lower()
+            if handle in self.handles and written and written.rsplit("\\", 1)[-1] != self.handles[handle].rsplit("\\", 1)[-1]:
+                del self.handles[handle]
             if handle in self.handles:
                 key = self.handles[handle]
                 if key in self.copydests:

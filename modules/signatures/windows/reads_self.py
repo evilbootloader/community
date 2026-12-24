@@ -104,6 +104,9 @@ class ReadsSelf(Signature):
         if call["api"] == "NtOpenFile" or call["api"] == "NtCreateFile" and call["status"]:
             handle = int(self.get_argument(call, "FileHandle"), 16)
             filename = self.get_argument(call, "FileName")
+            # Just returned, so whatever had this number is closed (DRAKVUF's
+            # apimon does not report NtClose)
+            self.lastres.close_handle(handle)
             if filename.lower() == self.lastprocess["module_path"].lower():
                 self.lastres.add_handle(handle, filename)
         elif call["api"] == "NtClose":
