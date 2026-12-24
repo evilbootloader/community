@@ -680,7 +680,7 @@ class FdTable:
     (the other way round in a trace without sysret): whichever of the two
     comes second on the thread is joined to the first.
 
-    Some ninety signatures have one, and the engine makes them one table
+    Some twenty signatures have one, and the engine makes them one table
     (`share`): each of them feeds it the call it is given, before it reads
     anything, and the first of them counts. An entry can be several
     processes' (ForkMap), so it is replaced and never changed."""
