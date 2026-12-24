@@ -20,6 +20,8 @@ import re
 
 from lib.cuckoo.common.abstracts import Signature
 
+from sandboxd.postprocessing.forkmap import ForkMap
+
 # --- values -----------------------------------------------------------------
 
 
@@ -739,7 +741,12 @@ class FdTable:
     the syscall plugin's record of the same call names the fd. trace_split
     writes a syscall at its return, so unixsocketmon's record comes first
     (the other way round in a trace without sysret): whichever of the two
-    comes second on the thread is joined to the first."""
+    comes second on the thread is joined to the first.
+
+    Some ninety signatures have one, and the engine makes them one table
+    (`share`): each of them feeds it the call it is given, before it reads
+    anything, and the first of them counts. An entry can be several
+    processes' (ForkMap), so it is replaced and never changed."""
 
     APIS = frozenset(("open", "openat", "openat2", "creat", "memfd_create", "socket", "socketpair",
                       "connect", "bind", "listen", "accept", "accept4", "dup", "dup2", "dup3",
@@ -748,32 +755,45 @@ class FdTable:
                       "localpath", "sockettype")
 
     def __init__(self):
-        self.fds = {}           # pid -> {fd: dict}
+        self.last = None        # the call fed last
+        self.closed = None      # what the fd was that it closed, None for one in no table
+        self.fds = {}           # pid -> ForkMap {fd: dict}
         self.cwd = {}           # pid -> path
         self.pending_ep = {}    # (pid, tid) -> (service, endpoint fields) from unixsocketmon
         self.pending_fd = {}    # (pid, tid) -> (service, fd) from the syscall plugin
 
+    def share(self, other):
+        """Be the same table as `other` from here on."""
+        self.__dict__ = other.__dict__
+
     @staticmethod
-    def _join(entry, service, fields):
-        entry.update(fields)
+    def _joined(service, fields):
+        """What unixsocketmon's `fields` of a call say of its socket."""
         if service == "listen":
-            entry["listening"] = True
-        elif service == "connect":
-            entry["connected"] = True
+            return dict(fields, listening=True)
+        return dict(fields, connected=True) if service == "connect" else fields
+
+    def _socket(self, pid, fd, facts):
+        table = self.table(pid)
+        table[fd] = {**(table.get(fd) or {"kind": "socket"}), **facts}
 
     def table(self, pid):
-        return self.fds.setdefault(pid, {})
+        if pid not in self.fds:
+            self.fds[pid] = ForkMap()
+        return self.fds[pid]
 
     def get(self, pid, fd):
         fd = to_int(fd)
         if fd is None:
             return None
-        return self.fds.get(pid, {}).get(signed(fd, 32))
+        table = self.fds.get(pid)
+        return None if table is None else table.get(signed(fd, 32))
 
     def feed(self, call, pid):
         service = name(call)
-        if service not in self.APIS:
+        if service not in self.APIS or call is self.last:
             return
+        self.last, self.closed = call, None
         key = (pid, call.get("thread_id"))
         result = ret(call)
         table = self.table(pid)
@@ -781,14 +801,14 @@ class FdTable:
             fields = {k: call.get(k) for k in self._ENDPOINT_KEYS if call.get(k) not in (None, "")}
             pending = self.pending_fd.pop(key, None)
             if pending is not None and pending[0] == service:
-                self._join(table.setdefault(pending[1], {"kind": "socket"}), service, fields)
+                self._socket(pid, pending[1], self._joined(service, fields))
             elif service in ("connect", "bind", "listen"):
                 self.pending_ep[key] = (service, fields)
             return
         if service == "kernel_clone":
             child = to_int(arg(call, "ProcessId", "NewPid"))
             if child is not None and child != pid:
-                self.fds[child] = {fd: dict(entry) for fd, entry in table.items()}
+                self.fds[child] = table.fork()
                 if pid in self.cwd:
                     self.cwd[child] = self.cwd[pid]
             return
@@ -800,20 +820,21 @@ class FdTable:
         if service == "close":
             fd = s32(arg(call, "fd", "FileHandle"))
             if fd is not None:
-                table.pop(fd, None)
+                self.closed = table.pop(fd, None)
             return
         if service in ("connect", "bind", "listen"):
             fd = s32(arg(call, "sockfd", "fd"))
             if fd is None:
                 return
-            entry = table.setdefault(fd, {"kind": "socket"})
+            facts = {}
             pending = self.pending_ep.pop(key, None)
             if pending is not None and pending[0] == service:
-                self._join(entry, service, pending[1])
+                facts = self._joined(service, pending[1])
             else:
                 self.pending_fd[key] = (service, fd)
             if service == "connect" and not ok(call):
-                entry["connected"] = False
+                facts = dict(facts, connected=False)
+            self._socket(pid, fd, facts)
             return
         if result is None or result < 0:
             return
@@ -834,7 +855,7 @@ class FdTable:
         elif service in ("dup", "dup2", "dup3"):
             old = self.get(pid, arg(call, "oldfd", "fd"))
             if old is not None:
-                table[result] = dict(old)
+                table[result] = old
 
 
 class FileLineage:

@@ -318,10 +318,10 @@ class Daemonize(KernelSignature):
     def on_call(self, call, process):
         pid = process.get("process_id")
         service = name(call)
+        self.fds.feed(call, pid)
         # stdio from before the trace is in no table; a file or socket the
         # process opened onto 0-2 itself is
-        inherited_stdio = service == "close" and self.fds.get(pid, arg(call, "fd")) is None
-        self.fds.feed(call, pid)
+        inherited_stdio = service == "close" and self.fds.closed is None
         self.labels[pid] = label(process)
         since = self.forked.get(pid)
         if service == "kernel_clone":
