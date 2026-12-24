@@ -157,7 +157,7 @@ class AntiVmArtifacts(PathSignature):
                 r"(?:cat|grep)\s+.*(?:/sys/class/dmi/id/|/proc/scsi/scsi|hypervisor)")
 
     def on_complete(self):
-        return any("command" in e for e in self.data) or bool(self.over_threshold(self.min_hits))
+        return any("command" in e for e in self.entries()) or bool(self.over_threshold(self.min_hits))
 
 
 class AntiVmCpuid(KernelSignature):

@@ -223,11 +223,11 @@ class UserDiscovery(_Survey):
                 r"(?:cat|grep|awk|cut)\s+.*/etc/(?:passwd|group|sudoers)")
 
     def on_complete(self):
-        if not any("command" in e for e in self.data) and \
+        if not any("command" in e for e in self.entries()) and \
                 not self.over_threshold(self.min_hits, ignore=("/etc/passwd",)):
             return False
         # passwd alone says nothing of its reader: drop it, and its call mark
-        others = {e.get("process") for e in self.data if e.get("command") or e.get("file") not in (None, "/etc/passwd")}
+        others = {e.get("process") for e in self.entries() if e.get("command") or e.get("file") not in (None, "/etc/passwd")}
         kept, skip = [], False
         for entry in self.data:
             if entry.get("type") == "call":

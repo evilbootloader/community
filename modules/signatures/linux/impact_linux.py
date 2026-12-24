@@ -84,7 +84,7 @@ class RansomNote(PathSignature):
 
     def on_complete(self):
         dirs = {}
-        for entry in self.data:
+        for entry in self.entries():
             if "file" in entry:
                 dirs.setdefault(posixpath.basename(entry["file"]).lower(), set()).add(posixpath.dirname(entry["file"]))
         notes = {n: d for n, d in dirs.items() if len(d) >= 3}

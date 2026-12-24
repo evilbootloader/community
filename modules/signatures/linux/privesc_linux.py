@@ -181,7 +181,7 @@ class UserNamespaceExploit(KernelSignature):
 
     def on_complete(self):
         # The namespace alone is a sandboxing browser's; what follows in it is the setup.
-        return any("unshare" not in e and "type" not in e for e in self.data)
+        return any("unshare" not in e for e in self.entries())
 
 
 class KernelExploitPrimitives(KernelSignature):

@@ -1067,7 +1067,11 @@ class Programs:
 
 class DrakvufSignature(Signature):
     """A signature over DRAKVUF's calls: its evidence collected once per
-    distinct entry, and matched at the end if there is any."""
+    distinct entry, and matched at the end if there is any.
+
+    `data` is what the report lists, MAX_DATA of them. What a signature
+    decides at the end it decides on `entries()`, which is all: fifty
+    harmless files written first hid the sshd replaced after them."""
 
     name = None     # a base: never loaded (RunSignatures._should_load_signature)
     evented = True
@@ -1077,7 +1081,7 @@ class DrakvufSignature(Signature):
 
     def __init__(self, *args, **kwargs):
         Signature.__init__(self, *args, **kwargs)
-        self._hits = set()
+        self._hits = {}     # key -> True, in order
         self._tallies = {}
 
     def hit(self, entry, mark=True):
@@ -1085,7 +1089,7 @@ class DrakvufSignature(Signature):
         key = tuple(sorted((k, str(v)) for k, v in entry.items()))
         if key in self._hits:
             return False
-        self._hits.add(key)
+        self._hits[key] = True
         if len(self._hits) <= self.MAX_DATA:
             self.data.append(entry)
             if mark and self.pid is not None:
@@ -1103,7 +1107,7 @@ class DrakvufSignature(Signature):
             return False
         entry = dict(entry, process=label(process), **{field: 1})
         self._tallies[key] = entry
-        self._hits.add(key)
+        self._hits[key] = True
         if len(self._hits) <= self.MAX_DATA:
             self.data.append(entry)
             if self.pid is not None:
@@ -1112,6 +1116,10 @@ class DrakvufSignature(Signature):
 
     def hits(self):
         return len(self._hits)
+
+    def entries(self):
+        """Every entry recorded, listed in `data` or not; values as text."""
+        return [self._tallies.get(key) or dict(key) for key in self._hits]
 
     def on_complete(self):
         return bool(self._hits)
@@ -1271,7 +1279,7 @@ class PathSignature(KernelSignature):
         """{process: distinct files and commands} of the processes with at
         least `count` of them: a survey is one process's."""
         seen = {}
-        for entry in self.data:
+        for entry in self.entries():
             what = entry.get("file") or entry.get("command")
             if what and what not in ignore:
                 seen.setdefault(entry.get("process"), set()).add(what)

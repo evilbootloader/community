@@ -153,7 +153,7 @@ class SystemBinaryModification(_Persistence):
     def on_complete(self):
         if not self.hits():
             return False
-        names = {entry.get("file", "").rsplit("/", 1)[-1] for entry in self.data}
+        names = {entry.get("file", "").rsplit("/", 1)[-1] for entry in self.entries()}
         sensitive = sorted(names.intersection(SENSITIVE_BINARIES))
         if sensitive:
             self.data.append({"sensitive_binaries": ", ".join(sensitive)})
