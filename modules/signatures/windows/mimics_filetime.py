@@ -100,7 +100,7 @@ class MimicsFiletime(Signature):
                 pass
         elif call["api"] == "NtQueryInformationFile":
             handle = int(self.get_argument(call, "FileHandle"), 16)
-            querytype = int(self.get_argument(call, "FileInformationClass"), 16)
+            querytype = int(self.get_argument(call, "FileInformationClass"), 10)
             if querytype == BasicFileInformation:
                 try:
                     obj = self.handles[handle]
@@ -109,7 +109,7 @@ class MimicsFiletime(Signature):
                     pass
         elif call["api"] == "NtSetInformationFile":
             handle = int(self.get_argument(call, "FileHandle"), 16)
-            settype = int(self.get_argument(call, "FileInformationClass"), 16)
+            settype = int(self.get_argument(call, "FileInformationClass"), 10)
             if settype != BasicFileInformation:
                 return None
             try:

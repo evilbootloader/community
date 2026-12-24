@@ -59,7 +59,7 @@ class StealthFile(Signature):
             handle = int(self.get_argument(call, "Handle"), 16)
             self.handles.pop(handle, None)
         if call["api"] == "NtCreateFile" and call["status"]:
-            disp = int(self.get_argument(call, "CreateDisposition"), 16)
+            disp = int(self.get_argument(call, "CreateDisposition"), 10)
             attrib = int(self.get_argument(call, "FileAttributes"), 16)
             # FILE_OPEN / FILE_OPEN_IF
             if disp != 1 and disp != 3:
@@ -72,7 +72,7 @@ class StealthFile(Signature):
                             self.mark_call()
         elif call["api"] == "NtSetInformationFile":
             handle = int(self.get_argument(call, "FileHandle"), 16)
-            settype = int(self.get_argument(call, "FileInformationClass"), 16)
+            settype = int(self.get_argument(call, "FileInformationClass"), 10)
             if settype == BasicFileInformation:
                 attrib = 0
                 try:

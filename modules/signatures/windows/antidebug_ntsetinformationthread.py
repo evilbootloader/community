@@ -39,7 +39,7 @@ class antidebug_ntsetinformationthread(Signature):
         if not ThreadInformationClass:
             return False
         else:
-            ThreadInformationClass = int(ThreadInformationClass,16)
+            ThreadInformationClass = int(ThreadInformationClass)
         if ThreadInformationClass == THREAD_HIDE_FROM_DEBUGGER:
             if self.pid:
                 self.mark_call()

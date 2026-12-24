@@ -89,6 +89,14 @@ class MassFileModificationAccess(Signature):
     def __init__(self, *args, **kwargs):
         Signature.__init__(self, *args, **kwargs)
         self.targeted_files = set()
+        self.program_places = (
+            "\\appdata\\",
+            "\\temp\\",
+            "\\windows\\",
+            "\\program files\\",
+            "\\program files (x86)\\",
+            "\\programdata\\",
+        )
         self.dangerous_strings = ("WRITE", "DELETE", "MAXIMUM_ALLOWED", "GENERIC_ALL")
 
     def on_call(self, call, process):
@@ -109,6 +117,11 @@ class MassFileModificationAccess(Signature):
             filepath_lower = filepath.lower()
             # Ignore raw devices, named pipes, and typical volume queries
             if "\\??\\" in filepath_lower or r"\\device\\" in filepath_lower:
+                return
+            # DeleteFile and MoveFile open every file this way: an installer
+            # that clears its temporary files, a browser its cache. What is
+            # counted is the user's files, not a program's own places.
+            if any(place in filepath_lower for place in self.program_places):
                 return
 
             if filepath_lower not in self.targeted_files:

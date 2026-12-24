@@ -38,6 +38,8 @@ class RansomwareFileModifications(Signature):
         Signature.__init__(self, *args, **kwargs)
         self.ret = False
         self.movefilecount = 0
+        # A rename is one call of the API and one of the service under it
+        self._renames = set()
         self.appendcount = 0
         self.appendemailcount = 0
         self.modifiedexistingcount = 0
@@ -76,6 +78,10 @@ class RansomwareFileModifications(Signature):
         pl = path.lower()
         return any(fragment in pl for fragment in table)
 
+    @staticmethod
+    def _without_volume(path):
+        return re.sub(r"^(?:\\\?\?\\)?(?:[a-z]:|\\device\\harddiskvolume\d+)", "", path.lower())
+
     def _append_tag(self, tag, mbcs_extra=None):
         if tag not in self._behaviour_tags:
             self._behaviour_tags.append(tag)
@@ -88,6 +94,10 @@ class RansomwareFileModifications(Signature):
         if self._is_noise_path(origfile) or self._is_noise_path(newfile):
             return
 
+        names = (self._without_volume(origfile), newfile.rsplit("\\", 1)[-1].lower())
+        if (self.pid, names) in self._renames:
+            return
+        self._renames.add((self.pid, names))
         self.movefilecount += 1
 
         if origfile.lower() == newfile.lower():
@@ -167,10 +177,13 @@ class RansomwareFileModifications(Signature):
             info_class = self.get_argument(call, "FileInformationClass")
             # FileRenameInformation
             if info_class in (10, "10"):
-                self._handle_rename(
-                    self.get_argument(call, "HandleName") or "",
-                    self.get_argument(call, "FileName") or "",
-                )
+                # The target is DRAKVUF's FileDst: its FileName is the file the
+                # handle is open on, the same as HandleName, and a rename to
+                # itself would count every one. From .tmp to the final name
+                # is how an installer puts a file in place.
+                origfile = self.get_argument(call, "HandleName") or ""
+                if not origfile.lower().endswith(".tmp"):
+                    self._handle_rename(origfile, self.get_argument(call, "FileDst") or "")
             # FileDispositionInformation — file marked for delete-on-close
             elif info_class in (13, "13"):
                 filepath = self.get_argument(call, "HandleName") or ""
@@ -184,13 +197,15 @@ class RansomwareFileModifications(Signature):
 
     def on_complete(self):
         deletedfiles = self.results.get("behavior", {}).get("summary", {}).get("delete_files", [])
-        deletedcount = 0
+        # The summary has the deletions made through a handle too, by drive
+        # letter where the call names the volume: each file once
+        deleted = {self._without_volume(path) for path in self._disposition_deleted}
         for deletedfile in deletedfiles:
             if not self._is_noise_path(deletedfile):
                 self.data.append({"deleted_file": deletedfile})
-                deletedcount += 1
+                deleted.add(self._without_volume(deletedfile))
 
-        effective_deletedcount = deletedcount + self.dispositiondeletecount
+        effective_deletedcount = len(deleted)
 
         if effective_deletedcount > 40:
             self._append_tag("mass_file_deletion", ["OC0001", "C0047"])

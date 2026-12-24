@@ -30,10 +30,15 @@ class HandleInfo:
         return hash(self.__repr__())
 
     def set_file_pos(self, buffer):
+        if buffer.startswith("0x"):
+            # DRAKVUF prints where the position is stored, not the position
+            self.fpos = None
+            return
         self.fpos = struct.unpack_from("Q", buffer.encode("utf-8"))[0]
 
     def read(self, len):
-        self.fpos = self.fpos + len
+        if self.fpos is not None:
+            self.fpos = self.fpos + len
 
 
 class ProcResults:
@@ -42,6 +47,7 @@ class ProcResults:
         self.handles = dict()
         self.old_handles = []
         self.reads = []
+        self.unplaced = 0
 
     def merge_reads(self):
         # cheap implementation, just merges typical linear accesses broke up into chunks
@@ -114,15 +120,24 @@ class ReadsSelf(Signature):
             self.lastres.close_handle(handle)
         elif call["api"] == "NtReadFile" and call["status"]:
             handle = int(self.get_argument(call, "FileHandle"), 16)
+            # The number can be another file's by now (no NtClose is reported):
+            # the call names the one it reads
+            read = (self.get_argument(call, "HandleName") or "").lower()
+            if handle in self.lastres.handles and read and (
+                read.rsplit("\\", 1)[-1] != self.lastres.handles[handle].filename.lower().rsplit("\\", 1)[-1]
+            ):
+                self.lastres.close_handle(handle)
             if handle in self.lastres.handles:
                 obj = self.lastres.handles[handle]
-                length = int(self.get_argument(call, "Length"), 16)
-                if (obj.fpos, obj.fpos + length) not in self.lastres.reads:
+                length = int(self.get_argument(call, "Length"))
+                if obj.fpos is None:
+                    self.lastres.unplaced += length
+                elif (obj.fpos, obj.fpos + length) not in self.lastres.reads:
                     self.lastres.reads.append((obj.fpos, obj.fpos + length))
                 obj.read(length)
         elif call["api"] == "NtSetInformationFile" and call["status"]:
             handle = int(self.get_argument(call, "FileHandle"), 16)
-            settype = int(self.get_argument(call, "FileInformationClass"), 16)
+            settype = int(self.get_argument(call, "FileInformationClass"), 10)
             if settype == FilePositionInformation:
                 if handle in self.lastres.handles:
                     obj = self.lastres.handles[handle]
@@ -133,10 +148,17 @@ class ReadsSelf(Signature):
     def on_complete(self):
         performed_read = False
         for res in self.processes:
-            if not res.reads:
+            if not res.reads and not res.unplaced:
                 continue
             performed_read = True
-            newreads = res.merge_reads()
+            if res.unplaced:
+                self.data.append(
+                    {
+                        "self_read": "process: %s, pid: %s, offset: not known, length: 0x%08x in all"
+                        % (res.process["process_name"], res.process["process_id"], res.unplaced)
+                    }
+                )
+            newreads = res.merge_reads() if res.reads else []
             for read in newreads:
                 self.data.append(
                     {

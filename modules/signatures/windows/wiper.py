@@ -104,8 +104,13 @@ class WiperZeroedBytesLargeFile(Signature):
 
     def __init__(self, *args, **kwargs):
         Signature.__init__(self, *args, **kwargs)
-        # Single write must be at least 1MB of zeros to fire.
+        # Single write must be at least 1MB of zeros to count.
         self.single_write_threshold = 1048576
+        # DRAKVUF prints a buffer's first 4 KiB, and a disk image begins with
+        # more zeros than that (an ISO with 32 KiB): one such write is a copy
+        # of an image, a wiper makes them one after the other.
+        self.zero_writes_threshold = 3
+        self.zero_writes = 0
         self.zero_pattern = re.compile(r"^[\x00\.]+$")
         self.noise_paths = [
             "\\device\\null",
@@ -143,7 +148,8 @@ class WiperZeroedBytesLargeFile(Signature):
             self.data.append({"file": filepath, "zeroed_bytes": length})
             if self.pid:
                 self.mark_call()
-            return True
+            self.zero_writes += 1
+            return self.zero_writes >= self.zero_writes_threshold
 
 
 class WiperDiskFillAttack(Signature):

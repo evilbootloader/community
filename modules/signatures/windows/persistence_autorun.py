@@ -43,7 +43,7 @@ class Autorun_scheduler(Signature):
 
     def on_call(self, call, process):
         if call["api"].startswith("CreateService") and call["status"]:
-            starttype = int(self.get_argument(call, "StartType"), 16)
+            starttype = int(self.get_argument(call, "StartType"), 10)
             servicename = self.get_argument(call, "ServiceName")
             binpath = self.get_argument(call, "BinaryPathName")
             if starttype < 3:
@@ -128,7 +128,7 @@ class Autorun(Signature):
 
     def on_call(self, call, process):
         if call["api"].startswith("CreateService") and call["status"]:
-            starttype = int(self.get_argument(call, "StartType"), 16)
+            starttype = int(self.get_argument(call, "StartType"), 10)
             servicename = self.get_argument(call, "ServiceName")
             binpath = self.get_argument(call, "BinaryPathName")
             if starttype < 3:

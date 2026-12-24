@@ -39,7 +39,7 @@ class CreatesLargeKey(Signature):
     def on_call(self, call, process):
         vallen = self.get_argument(call, "BufferLength")
         if vallen:
-            length = int(vallen, 16)
+            length = int(vallen)
             if length > 16 * 1024:
                 self.regkeyvals.add(self.get_argument(call, "FullName"))
                 if self.pid:

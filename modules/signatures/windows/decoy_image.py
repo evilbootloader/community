@@ -30,7 +30,7 @@ class DecoyImage(Signature):
     def on_call(self, call, process):
         show = self.get_argument(call, "Show")
         if show:
-            if int(show, 16) == 1:
+            if int(show) == 1:
                 path = self.get_argument(call, "FilePath")
                 if path:
                     if path.lower().endswith((".jpg", ".jpeg", ".png", ".bmp", ".tiff")):

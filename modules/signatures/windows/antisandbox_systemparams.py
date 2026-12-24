@@ -33,25 +33,26 @@ class AntiSandboxSystemParametersInfo(Signature):
     def __init__(self, *args, **kwargs):
         Signature.__init__(self, *args, **kwargs)
         self.user_presence_actions = {
-            "0x00000042": "SPI_GETSCREENSAVERRUNNING — queries whether screensaver is currently active (no user present if true)",
+            "0x00000072": "SPI_GETSCREENSAVERRUNNING — queries whether screensaver is currently active (no user present if true)",
             "0x0000000e": "SPI_GETSCREENSAVETIMEOUT — queries idle time before screensaver activates, used to estimate how long machine has been unattended",
             "0x00000010": "SPI_GETSCREENSAVEACTIVE — queries whether screensaver is enabled on this machine",
         }
         self.environment_fingerprint_actions = {
-            "0x00000030": "SPI_GETDESKWALLPAPER — queries current desktop wallpaper path; sandboxes commonly have no wallpaper set",
-            "0x00000062": "SPI_GETMOUSESPEED — queries mouse pointer speed; default or zero speed is common in sandbox/VM environments",
-            "0x0000000a": "SPI_GETKEYBOARDDELAY — queries keyboard auto-repeat delay; may differ from expected value on real machines",
-            "0x00000016": "SPI_GETKEYBOARDPREF — queries keyboard preference flag; indicates whether keyboard is preferred over mouse",
-            "0x00000060": "SPI_GETWORKAREA — queries usable desktop area; used to fingerprint screen resolution and taskbar configuration",
-            "0x0000200a": "SPI_GETCLIENTAREAANIMATION — queries whether UI animations are enabled; often disabled in sandboxes to improve performance",
+            # The numbers are winuser.h's. Not SPI_GETWORKAREA (0x30) and
+            # SPI_GETCLIENTAREAANIMATION (0x1042): every program asks them,
+            # as often as it draws a window.
+            "0x00000073": "SPI_GETDESKWALLPAPER — queries current desktop wallpaper path; sandboxes commonly have no wallpaper set",
+            "0x00000070": "SPI_GETMOUSESPEED — queries mouse pointer speed; default or zero speed is common in sandbox/VM environments",
+            "0x00000016": "SPI_GETKEYBOARDDELAY — queries keyboard auto-repeat delay; may differ from expected value on real machines",
+            "0x00000044": "SPI_GETKEYBOARDPREF — queries keyboard preference flag; indicates whether keyboard is preferred over mouse",
         }
         self.input_simulation_actions = {
-            "0x00000059": "SPI_GETBLOCKSENDINPUTRESETS — queries whether SendInput resets the screensaver timer; used to verify programmatic input simulation behaviour",
+            "0x00001026": "SPI_GETBLOCKSENDINPUTRESETS — queries whether SendInput resets the screensaver timer; used to verify programmatic input simulation behaviour",
         }
         self.manipulation_actions = {
             "0x0000000f": "SPI_SETSCREENSAVETIMEOUT — sets screensaver idle timeout; malware may extend this to prevent screensaver revealing machine is unattended",
             "0x00000011": "SPI_SETSCREENSAVEACTIVE — enables or disables the screensaver; may be disabled to suppress user-presence evidence",
-            "0x00000063": "SPI_SETMOUSESPEED — sets mouse pointer speed; may be modified to simulate a non-default user environment",
+            "0x00000071": "SPI_SETMOUSESPEED — sets mouse pointer speed; may be modified to simulate a non-default user environment",
         }
         self.poll_threshold = 20
         self.user_presence_counts = {}

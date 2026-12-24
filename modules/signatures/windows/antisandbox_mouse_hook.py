@@ -32,8 +32,8 @@ class HookMouse(Signature):
     filter_apinames = set(["SetWindowsHookExA", "SetWindowsHookExW"])
 
     def on_call(self, call, process):
-        if int(self.get_argument(call, "HookIdentifier"), 16) in [7, 14]:
-            if int(self.get_argument(call, "ThreadId"), 16) == 0:
+        if int(self.get_argument(call, "HookIdentifier")) in [7, 14]:
+            if int(self.get_argument(call, "ThreadId")) == 0:
                 if self.pid:
                     self.mark_call()
                 return True

@@ -242,7 +242,8 @@ class PotentialOverWriteMBR(Signature):
             handle_name = self.get_raw_argument(call, "HandleName")
             writelength = self.get_raw_argument(call, "Length")
 
-            if handle_name and handle_name.lower().startswith((r"\device\harddisk", r"\??\physicaldrive")) and writelength == 512:
+            # \Device\HarddiskVolume2\a.txt begins like the drive and is a file
+            if handle_name and not names_a_file(handle_name) and writelength == 512:
                 self.data.append({"modified_drive": "%s" % (handle_name)})
                 self.ret = True
                 if self.pid:

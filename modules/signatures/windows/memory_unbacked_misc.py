@@ -822,6 +822,7 @@ class UnbackedProcessEnumeration(Signature):
         "NtQuerySystemInformation",
         "Process32FirstW",
         "Process32NextW",
+        "LdrLoadDll",
     }
 
     def __init__(self, *args, **kwargs):
@@ -829,10 +830,17 @@ class UnbackedProcessEnumeration(Signature):
         self.ret = False
         self.unbacked_ranges = {}
         self.enum_events = []
+        self.dotnet_pids = set()
 
     def on_call(self, call, process):
         api = call["api"]
         pid = process.get("process_id")
+
+        if api == "LdrLoadDll":
+            loaded = (self.get_argument(call, "FileName") or "").lower()
+            if loaded.rsplit("\\", 1)[-1] in ("clr.dll", "coreclr.dll", "mscorwks.dll"):
+                self.dotnet_pids.add(pid)
+            return
 
         if api in ("NtAllocateVirtualMemory", "VirtualAlloc"):
             base_address = self.get_argument(call, "BaseAddress") or self.get_argument(call, "lpAddress")
@@ -891,6 +899,10 @@ class UnbackedProcessEnumeration(Signature):
                         if api == "NtQuerySystemInformation":
                             info_class = self.get_argument(call, "SystemInformationClass")
                             if str(info_class) != "5":
+                                return
+                            # .NET calls Windows from code it generates, and
+                            # Process.GetProcesses is this very call
+                            if pid in self.dotnet_pids:
                                 return
                         proc_name = process.get("process_name", "unknown")
                         event_msg = f"{proc_name} executed {api} (Process Discovery) " f"from unbacked caller {caller_addr}"

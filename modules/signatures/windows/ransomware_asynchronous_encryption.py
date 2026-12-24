@@ -27,14 +27,19 @@ class RansomwareIOCPAsynchronousEncryption(Signature):
     evented = True
     ttps = ["T1486"]
 
-    filter_apinames = {"NtSetInformationFile"}
+    filter_apinames = {"NtSetInformationFile", "NtWriteFile"}
 
     def __init__(self, *args, **kwargs):
         Signature.__init__(self, *args, **kwargs)
         self.iocp_files = set()
+        self.written_files = set()
         self.example_file = None
 
     def on_call(self, call, process):
+        if call["api"] == "NtWriteFile":
+            self.written_files.add((self.get_argument(call, "HandleName") or "").lower())
+            return
+
         info_class = self.get_argument(call, "FileInformationClass")
 
         if info_class == 30 or str(info_class) == "30" or str(info_class).upper() == "FILECOMPLETIONINFORMATION":
@@ -44,7 +49,13 @@ class RansomwareIOCPAsynchronousEncryption(Signature):
                 filepath_lower = filepath.lower()
 
                 # Ignore system devices/pipes
-                if "\\??\\" in filepath_lower or r"\\device\\" in filepath_lower:
+                if "\\??\\" in filepath_lower:
+                    return
+                # DRAKVUF names a file by its volume or its server; what else
+                # is a device is a pipe or a socket, which every browser binds
+                if filepath_lower.startswith("\\device\\") and not filepath_lower.startswith(
+                    ("\\device\\harddisk", "\\device\\mup\\")
+                ):
                     return
 
                 if filepath_lower not in self.iocp_files:
@@ -53,10 +64,13 @@ class RansomwareIOCPAsynchronousEncryption(Signature):
                         self.mark_call()
 
     def on_complete(self):
-        if len(self.iocp_files) > 50:
+        # .NET binds every file it opens for asynchronous reading: one that is
+        # encrypted in place is written to as well
+        encrypted = self.iocp_files & self.written_files
+        if len(encrypted) > 50:
             self.data.append(
                 {
-                    "total_files_bound_to_iocp": len(self.iocp_files),
+                    "total_files_bound_to_iocp": len(encrypted),
                 }
             )
             return True
