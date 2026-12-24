@@ -481,7 +481,14 @@ class ThreadUnbackedMemory(Signature):
                     # Check all tracked unbacked ranges across all pids.
                     # VirtualAllocEx writes into unbacked_ranges[t_pid] so
                     # remote allocations are found here automatically.
-                    hit = any(any(s <= start_val <= e for s, e in ranges) for ranges in self.unbacked_ranges.values())
+                    # A thread the caller starts in itself is compared with
+                    # its own ranges only: an address means nothing in
+                    # another process, whose region can lie where this one
+                    # has a module, and every ordinary thread comes here.
+                    target = str(self.get_argument(call, "ProcessHandle") or "").lower()
+                    own = api == "CreateThread" or target in ("0xffffffffffffffff", "0xffffffff")
+                    searched = [self.unbacked_ranges.get(pid, [])] if own else self.unbacked_ranges.values()
+                    hit = any(any(s <= start_val <= e for s, e in ranges) for ranges in searched)
 
                     if hit:
                         proc_name = process.get("process_name", "unknown")

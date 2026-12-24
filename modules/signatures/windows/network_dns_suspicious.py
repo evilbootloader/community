@@ -55,8 +55,8 @@ class NetworkDNSTunnelingRequest(Signature):
 
     def __init__(self, *args, **kwargs):
         Signature.__init__(self, *args, **kwargs)
-        self.qcount = int()
-        self.match = False
+        # {parent domain: {name asked for}} of the names that look like data
+        self.encoded_names = {}
         # base16, bas32, bas32hex, bas64, morse code
         self.patterns = [
             re.compile(r".*(\.)?[A-Fa-f0-9-_]{12,}.*"),
@@ -66,31 +66,42 @@ class NetworkDNSTunnelingRequest(Signature):
             re.compile(r"^([01\.]{3,}){5,}.*"),
         ]
         self.dwhitelist = [
-            ".inaddr.arpa",
+            ".in-addr.arpa",
             ".ip6.arpa",
             ".apple.com",
         ]
 
+    # One long name is how content networks name a customer
+    # (e212585.dscb.akamaiedge.net, optimizationguide-pa.googleapis.com), and
+    # every browser and updater asks for some. Data sent through DNS is many
+    # different names below one domain, each carrying a piece.
+    distinct_names = 5
+
+    def _carries_data(self, qname):
+        if not any(re.match(pat, qname) for pat in self.patterns) and len(qname) <= 50:
+            return False
+        label = max(qname.split("."), key=len)
+        # words joined by hyphens have few digits, encoded data has them
+        return len(label) >= 40 or (len(label) >= 20 and sum(c.isdigit() for c in label) >= 3)
+
     def on_call(self, call, process):
         qtype = self.get_argument(call, "Type")
-        qname = self.get_argument(call, "Name")
-        if qtype and qname:
-            labels = qname.split(".")
-            if labels:
-                mdomain = labels[len(labels) - 2] + "." + labels[len(labels) - 1]
-                if mdomain:
-                    if mdomain not in self.dwhitelist:
-                        for pat in self.patterns:
-                            if re.match(pat, qname):
-                                self.qcount += 1
-                                return True
-                                if self.pid:
-                                    self.mark_call()
-                        if len(qname) > 50:
-                            self.qcount += 1
-                            return True
-                            if self.pid:
-                                self.mark_call()
+        qname = (self.get_argument(call, "Name") or "").rstrip(".")
+        labels = qname.split(".")
+        if not qtype or len(labels) < 3 or ("." + qname.lower()).endswith(tuple(self.dwhitelist)):
+            return None
+        if not self._carries_data(qname):
+            return None
+        # example.co.uk, not co.uk
+        parent = ".".join(labels[-3 if len(labels[-2]) <= 3 else -2:]).lower()
+        names = self.encoded_names.setdefault(parent, set())
+        names.add(qname.lower())
+        if len(names) >= self.distinct_names:
+            self.data.append({"domain": parent, "example": qname})
+            if self.pid:
+                self.mark_call()
+            return True
+        return None
 
 
 class NetworkDNSIDN(Signature):
