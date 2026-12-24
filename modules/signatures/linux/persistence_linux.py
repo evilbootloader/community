@@ -5,7 +5,7 @@
 
 from lib.cuckoo.common.abstracts import Signature  # noqa: F401  (CAPE's loader convention)
 from modules.signatures.drakvuf_utils import (
-    HOME, KernelSignature, PathSignature, FdTable, CHMOD_SERVICES, FS_IOC_SETFLAGS, any_match,
+    HOME, KernelSignature, PathSignature, FdTable, Programs, CHMOD_SERVICES, FS_IOC_SETFLAGS, any_match,
     arg, compile_all, exec_info, label, name, ok, path_of, to_int, u32,
 )
 
@@ -30,6 +30,7 @@ class _Persistence(PathSignature):
     name = None     # a base: never loaded (RunSignatures._should_load_signature)
     categories = ["persistence"]
     severity = 2
+    held_for_manager = True
 
 
 class PersistenceCron(_Persistence):
@@ -137,8 +138,8 @@ class SshdConfigModification(_Persistence):
 
 
 class SystemBinaryModification(_Persistence):
-    """Not a package manager (PathSignature.exclude_processes): a sample's
-    own process that writes, renames over or truncates a program."""
+    """Not a package manager (PathSignature): a sample's own process that
+    writes, renames over or truncates a program."""
 
     name = "linux_system_binary_modification"
     description = "Replaces or changes a system program (trojanized sshd or core utility)"
@@ -324,6 +325,53 @@ class WebShellDrop(_Persistence):
     paths = (r"^(?:/var/www|/srv/(?:www|http)|/usr/share/nginx/html|/usr/local/apache2/htdocs|/var/lib/tomcat[^/]*/webapps|"
              r"/opt/[^/]+/webapps|/usr/share/apache2?|/var/lib/nginx|/home/[^/]+/public_html)/.*"
              r"\.(?:php[0-9]?|phtml|phar|inc|jspx?|aspx?|ashx|cgi|pl|py|war|sh)$",)
+
+
+class PackageManagerSteered(KernelSignature):
+    """A genuine package manager that worked from a file of the sample's: its
+    .deb, a source or key it added, a configuration, the program itself
+    (Programs.steered). What it wrote is the package's, so the persistence
+    signatures leave it out and this one says it once, by the signature each
+    file is one for. An installer script that brings its own package does the
+    same, and a reader is told what was installed; an install from the
+    guest's own sources is not reported."""
+
+    name = "linux_package_manager_steered"
+    description = "Has the system's package manager install what it supplied (its own package, source, configuration or program)"
+    severity = 2
+    categories = ["persistence", "stealth"]
+    ttps = ["T1546", "T1546.016"]
+    filter_apinames = set(Programs.APIS)
+    FILES = 20      # named per kind; `count` is of all
+
+    def __init__(self, *args, **kwargs):
+        KernelSignature.__init__(self, *args, **kwargs)
+        self.fds = FdTable()
+
+    def on_call(self, call, process):
+        self.fds.feed(call, process.get("process_id"))
+        self.running(call, process)
+        return None
+
+    def on_complete(self):
+        runs = {run: why for run, why in self.fds.programs.steered().items() if run.held}
+        if not runs:
+            return False
+        for run, why in list(runs.items())[:self.FILES]:
+            self.data.append({"command": run.commands[0], "because": why})
+        files = {}
+        for run in runs:
+            for signature, paths in run.held.items():
+                files.setdefault(signature, {}).update(paths)
+        sensitive = False
+        for signature, paths in sorted(files.items()):
+            known = [p for p in paths if p.rsplit("/", 1)[-1] in SENSITIVE_BINARIES]
+            sensitive = sensitive or signature == "linux_system_binary_modification" and bool(known)
+            self.data.append({"as": signature, "files": (known + [p for p in paths if p not in known])[:self.FILES],
+                              "count": len(paths)})
+        if sensitive or any(why.startswith("it replaced") for why in runs.values()):
+            self.severity = 3
+        return True
 
 
 class SetuidSetgid(KernelSignature):

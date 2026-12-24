@@ -27,6 +27,8 @@ _DAEMON_FILE = compile_all((
     r"^(?:sshd|crond?|atd|systemd(?:-[\w-]+)?|init|udevd|dropbear|telnetd|dbus-daemon|rsyslogd|syslogd|klogd|"
     r"agetty|getty|ntpd|chronyd|dhclient|dhcpcd|NetworkManager|polkitd|containerd|dockerd|kubelet|httpd|nginx|"
     r"apache2|auditd|irqbalance|acpid|watchdog|kthreadd|ksoftirqd|kswapd\d*|kdevtmpfs|khugepaged|kauditd)$",
+    # the package managers: nobody questions what one of those installs
+    r"^(?:dpkg|apt|apt-get|aptitude|rpm|yum|dnf|zypper|pacman|snapd|packagekitd)$",
     r"^kworker\S*$", r"^(?:migration|ksoftirqd|rcu_\w+|irq)/\S+$",
 ))
 # Where a system's own programs are, a container's or a package's copy of
@@ -281,7 +283,11 @@ class MasqueradeDaemonName(KernelSignature):
     severity = 3
     categories = ["stealth"]
     ttps = ["T1036", "T1036.005"]
-    filter_apinames = set(RENAME_SERVICES) | {"do_execveat_common"}
+    filter_apinames = set(RENAME_SERVICES) | {"do_execveat_common", "kernel_clone"}
+
+    def __init__(self, *args, **kwargs):
+        KernelSignature.__init__(self, *args, **kwargs)
+        self.fds = FdTable()
 
     def _check(self, path, how, process, command=None):
         # Only a full path says where the file is.
@@ -294,6 +300,9 @@ class MasqueradeDaemonName(KernelSignature):
             self.tally(entry, process)
 
     def on_call(self, call, process):
+        pid = process.get("process_id")
+        self.fds.feed(call, pid)
+        programs = self.running(call, process)
         info = exec_info(call)
         if info is not None:
             cwd = info["cwd"]
@@ -304,7 +313,7 @@ class MasqueradeDaemonName(KernelSignature):
                 self._check(resolve(script, cwd), "shell", process, info["cmdline"])
             for path in dict.fromkeys((info["image"], info["filename"])):
                 self._check(path, "exec", process)
-        elif name(call) in RENAME_SERVICES and ok(call) and process.get("process_name") not in ("mv", "cp", "ln", "install"):
+        elif name(call) in RENAME_SERVICES and ok(call) and programs.name(pid) not in ("mv", "cp", "ln", "install"):
             # mv's own rename is its command line's, reported there
             self._check(new_path(call), "rename", process)
         return None
@@ -319,7 +328,7 @@ class Timestomp(KernelSignature):
     severity = 2
     categories = ["stealth"]
     ttps = ["T1070", "T1070.006"]
-    filter_apinames = set(UTIME_SERVICES) | {"do_execveat_common"}
+    filter_apinames = set(UTIME_SERVICES) | {"do_execveat_common", "kernel_clone"}
     _COMMANDS = compile_all((r"(?:^|[/\s])touch\s+(?:\S+\s+)*(?:-[acm]*[rdt]\b|--reference|--date|-[acm]*\s*-d)",))
     # Programs that set times to preserve them: copies, archives, package
     # managers, browsers unpacking add-ons.
@@ -327,14 +336,21 @@ class Timestomp(KernelSignature):
                              "gunzip", "xz", "zstd", "bzip2", "dpkg", "rpm", "apt", "snapd", "firefox", "chrome",
                              "chromium", "touch", "wget", "curl", "pip", "pip3", "python3"))
 
+    def __init__(self, *args, **kwargs):
+        KernelSignature.__init__(self, *args, **kwargs)
+        self.fds = FdTable()
+
     def on_call(self, call, process):
+        pid = process.get("process_id")
+        self.fds.feed(call, pid)
+        programs = self.running(call, process)
         info = exec_info(call)
         if info is not None:
             if any_match(self._COMMANDS, info["cmdline"]):
                 self.hit({"command": info["cmdline"], "process": label(process)})
             return None
         if name(call) in UTIME_SERVICES and ok(call) and to_int(arg(call, "times", "utimes")) not in (0, None) \
-                and process.get("process_name") not in self._PRESERVERS:
+                and programs.name(pid) not in self._PRESERVERS:
             self.hit({"file": path_of(call), "process": label(process)})
         return None
 

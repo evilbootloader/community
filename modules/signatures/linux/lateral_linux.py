@@ -37,7 +37,7 @@ class KnownHostsAccess(PathSignature):
 
     def wanted(self, path, kind, call, process):
         # ssh itself reads these; a sample's own process doing so is the finding.
-        return process.get("process_name") not in ("ssh", "scp", "sftp", "ssh-keygen") and \
+        return self.fds.programs.name(process.get("process_id")) not in ("ssh", "scp", "sftp", "ssh-keygen") and \
             PathSignature.wanted(self, path, kind, call, process)
 
 

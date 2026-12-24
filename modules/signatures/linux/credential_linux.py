@@ -17,7 +17,8 @@ class _CredentialRead(PathSignature):
     owners = frozenset()
 
     def wanted(self, path, kind, call, process):
-        return process.get("process_name") not in self.owners and PathSignature.wanted(self, path, kind, call, process)
+        return self.fds.programs.name(process.get("process_id")) not in self.owners \
+            and PathSignature.wanted(self, path, kind, call, process)
 
     kinds = ("read",)
     require_success = False

@@ -14,6 +14,7 @@
 #   * apimon/libmon calls are keyed `api`.
 # A signature with `kernel_calls = True` gets the first kind only.
 
+import bisect
 import ipaddress
 import posixpath
 import re
@@ -137,6 +138,7 @@ LINUX_REBOOT_CMD = {
 CLONE_NEWNS, CLONE_NEWCGROUP, CLONE_NEWUTS = 0x00020000, 0x02000000, 0x04000000
 CLONE_NEWIPC, CLONE_NEWUSER, CLONE_NEWPID, CLONE_NEWNET = 0x08000000, 0x10000000, 0x20000000, 0x40000000
 MS_REMOUNT, MS_BIND, MS_MOVE = 0x20, 0x1000, 0x2000
+MS_PROPAGATION = 0x20000 | 0x40000 | 0x80000 | 0x100000     # UNBINDABLE, PRIVATE, SLAVE, SHARED
 
 SIGNALS = {1: "SIGHUP", 2: "SIGINT", 9: "SIGKILL", 15: "SIGTERM", 19: "SIGSTOP", 5: "SIGTRAP"}
 
@@ -321,22 +323,14 @@ HOME = r"(?:/root|/home/[^/]+)"
 
 SHELLS = frozenset(("sh", "bash", "dash", "zsh", "ksh", "mksh", "ash", "csh", "tcsh", "fish", "busybox", "toybox"))
 INTERPRETERS = SHELLS | frozenset(("python", "python2", "python3", "perl", "ruby", "php", "lua", "node", "nodejs", "tclsh", "awk", "gawk", "mawk"))
-PACKAGE_MANAGERS = frozenset(("dpkg", "apt", "apt-get", "aptitude", "rpm", "yum", "dnf", "zypper",
-                              "pacman", "apk", "snapd", "unattended-upgr", "packagekitd", "flatpak"))
+PACKAGE_MANAGERS = frozenset(("dpkg", "apt", "apt-get", "aptitude", "aptitude-curses", "rpm", "yum", "dnf", "zypper",
+                              "pacman", "apk", "snapd", "unattended-upgrade", "unattended-upgrades", "packagekitd",
+                              "flatpak"))
 # procps, psmisc and their kin: they read every process's /proc entries to
 # do what they are for.
 PROCESS_TOOLS = frozenset(("ps", "top", "htop", "atop", "btop", "pgrep", "pkill", "pidwait", "killall", "killall5",
                            "pidof", "pstree", "pmap", "pwdx", "w", "uptime", "skill", "snice", "fuser", "lsof",
                            "ss", "netstat", "start-stop-daemon", "systemctl", "loginctl", "busctl"))
-
-
-def process_tool(process):
-    """A behaviour process whose program is one of PROCESS_TOOLS, or one
-    of systemd's own."""
-    for program in (process.get("process_name"), base(process.get("module_path"))):
-        if program and (program in PROCESS_TOOLS or program.startswith("systemd")):
-            return True
-    return False
 
 
 def base(path):
@@ -698,6 +692,7 @@ class FdTable:
                       "localpath", "sockettype")
 
     def __init__(self):
+        self.programs = Programs()      # shared with the table
         self.last = None        # the call fed last
         self.closed = None      # what the fd was that it closed, None for one in no table
         self.fds = {}           # pid -> ForkMap {fd: dict}
@@ -847,6 +842,226 @@ class FileLineage:
                 self._note(path, "written_by", label(process))
 
 
+# --- the program a process runs -----------------------------------------------
+
+# Where a system has its own programs, and its libraries
+_SYSTEM_PROGRAMS = re.compile(r"^/(?:usr|bin|sbin|lib\w*|opt|snap|system|system_ext|apex|vendor|product)/")
+_SYSTEM_LIBRARIES = re.compile(r"^/(?:usr/)?(?:local/)?lib(?:32|64|x32|exec)?/|^/(?:snap|system|apex|vendor)/")
+_LOADER_VARIABLES = ("LD_PRELOAD", "LD_AUDIT", "LD_LIBRARY_PATH")
+_PACKAGE_FILE = re.compile(r"\.(?:deb|rpm|apk|snap|flatpak(?:ref)?|pkg\.tar(?:\.\w+)?)$")
+# What says where a package manager gets its packages, and whom it believes
+_PACKAGE_SOURCES = re.compile(r"^/etc/(?:apt|dpkg|yum|yum\.repos\.d|dnf|zypp|pacman\.d|apk|flatpak)/|^/etc/(?:pacman|yum)\.conf$|"
+                              r"^/usr/share/keyrings/|^/var/cache/(?:apt/archives|dnf|yum|pacman)/|^/var/lib/apt/lists/|"
+                              r"^/etc/ld\.so\.(?:preload|conf)(?:$|\.d/)")
+# What makes dpkg and rpm take their words for files; `dpkg --configure foo` and `rpm -e foo` name packages
+_TAKES_FILES = re.compile(r"^(?:--(?:install|unpack|record-avail|update-avail|merge-avail|upgrade|freshen|reinstall|import|recursive)"
+                          r"|-[a-zA-Z]*[iUFAR][a-zA-Z]*)$")
+_PTRACE_WRITES = frozenset(("PTRACE_POKETEXT", "PTRACE_POKEDATA", "PTRACE_POKEUSER", "PTRACE_SETREGS", "PTRACE_SETREGSET"))
+
+
+class ManagerRun:
+    """One package manager at work, with the ones it starts: apt-get and its
+    dpkg. `held` is what it wrote that a signature looks for, by signature."""
+
+    def __init__(self, parent=None):
+        self.parent = parent    # the run it was started beneath
+        self.commands = []
+        self.images = set()
+        self.words = set()
+        self.held = {}          # signature -> {path: True}, in order
+
+
+class Programs:
+    """Which of the system's own programs each process runs now, by what the
+    kernel says of its last exec -- not by `process_name`, which is the path
+    the process gave its LAST execve, for everything it did in its life. A
+    sample called dpkg, a link /home/user/apt to it, or a last
+    `exec /usr/bin/dpkg` was a package manager to eighty signatures, and they
+    said nothing of it (2026-12-24).
+
+    `name(pid)`: that program's name, None for one that is not the system's: a
+    file elsewhere, one the sample wrote or mounted over, one run with a library
+    of the sample's, one the sample wrote into or has set the registers of.
+
+    `manager(pid)`: the ManagerRun a process is part of while it runs a package
+    manager, itself or as a fork of one; an exec of anything else ends it, so a
+    package's own scripts are judged like any script. What the genuine program
+    writes is the package's doing, and is the sample's where the sample gave it
+    the package, the source or the configuration: `steered` says so at the end,
+    when every process has been read, and `linux_package_manager_steered`
+    reports it once.
+
+    One of these is in every FdTable and shared with it: fed with each call
+    before it is asked, and the first of the signatures counts."""
+
+    APIS = OPEN_SERVICES | RENAME_SERVICES | LINK_SERVICES | FdTable.APIS | frozenset((
+        "do_execveat_common", "mount", "move_mount", "ptrace", "__x64_sys_ptrace", "process_vm_writev"))
+
+    def __init__(self):
+        self.last = None
+        self.state = {}         # pid -> (name, ManagerRun it is, ManagerRun it is or descends from, seqid)
+        self.runs = []
+        self.writers = {}       # path -> {the writer's ManagerRun, None for the sample itself}
+        self.mounts = {}        # mount point -> the same
+        self.taken = set()      # pids another process wrote into
+        self.exec_by_manager = False    # of the exec fed last: a package manager starting one
+
+    # -- what a signature asks ----------------------------------------------------
+
+    def name(self, pid):
+        return None if pid in self.taken else self.state.get(pid, (None,))[0]
+
+    def manager(self, pid):
+        return None if pid in self.taken else self.state.get(pid, (None, None))[1]
+
+    def process_tool(self, pid):
+        """It is one of PROCESS_TOOLS, or one of systemd's own."""
+        program = self.name(pid)
+        return bool(program) and (program in PROCESS_TOOLS or program.startswith("systemd"))
+
+    # -- what it is fed -----------------------------------------------------------
+
+    def feed(self, call, process):
+        if call is self.last:
+            return
+        self.last = call
+        service, pid, seqid = name(call), process.get("process_id"), process.get("seqid")
+        state = self.state.get(pid)
+        if state is None or state[3] not in (None, seqid):
+            state = (None, None, None, seqid)       # not seen forked, or a PID used again
+        self.state[pid] = state = (*state[:3], seqid)
+        if service == "do_execveat_common":
+            self._exec(call, pid, state)
+        elif service == "kernel_clone":
+            child = to_int(arg(call, "ProcessId", "NewPid"))
+            if child is not None and child != pid:
+                self.state[child] = (*state[:3], None)
+        elif state[1] is not None and pid not in self.taken:
+            return          # a package manager's own files and mounts
+        elif service in ("ptrace", "__x64_sys_ptrace", "process_vm_writev"):
+            target = to_int(arg(call, "TargetPID", "pid"))
+            if target not in (None, pid) and (service == "process_vm_writev"
+                                              or str(arg(call, "Type", "request") or "") in _PTRACE_WRITES):
+                self.taken.add(target)
+        elif service in ("mount", "move_mount"):
+            target = _clean(arg(call, "target", "to_pathname", "dir_name"))
+            flags = to_int(arg(call, "mountflags", "flags")) or 0
+            if target and ok(call) and not (service == "mount" and flags & (MS_REMOUNT | MS_PROPAGATION)):
+                self.mounts.setdefault(resolve(target, call.get("cwd")).rstrip("/"), set()).add(state[2])
+        else:
+            for path, _ in written_paths(call):
+                self.writers.setdefault(path, set()).add(state[2])
+
+    def _exec(self, call, pid, state):
+        info = exec_info(call)
+        _, now, under, seqid = state
+        cwd = info["cwd"]
+        for _, destination in moved_files(info):        # see FileLineage
+            self.writers.setdefault(resolve(destination, cwd), set()).add(under)
+        program = self._program(info, _clean(arg(call, "ImagePathName")))
+        manager = program in PACKAGE_MANAGERS
+        self.exec_by_manager = manager and now is not None and pid not in self.taken
+        if manager:
+            run = now
+            if run is None:
+                run = ManagerRun(under)
+                self.runs.append(run)
+            if len(run.commands) < 8:
+                run.commands.append(info["cmdline"][:300])
+            run.images.update(p for p in (info["image"], info["filename"]) if p.startswith("/"))
+            run.words |= self._files_given(info, program, cwd)
+            self.state[pid] = (program, run, run, seqid)
+        else:
+            self.state[pid] = (program, None, under, seqid)
+
+    def _program(self, info, image):
+        """The name of the system's program an exec runs, None for another."""
+        filename = info["filename"]
+        if image is None or not _SYSTEM_PROGRAMS.match(image) or self._samples(image):
+            return None
+        for variable in _LOADER_VARIABLES:
+            for part in re.split(r"[:\s]+", ":".join(env_values(info["env"], variable))):
+                if "/" in part and (not _SYSTEM_LIBRARIES.match(posixpath.normpath(part) + "/") or self._samples(part)):
+                    return None
+        if _SYSTEM_PROGRAMS.match(filename):
+            # The name it was asked for by: /bin/ps is busybox's, vi is
+            # vim.basic, and of dnf the kernel runs python. Only a whole path
+            # says which file that is
+            return None if self._samples(filename) else posixpath.basename(filename)
+        if info["interp"] and info["interp"] != filename:
+            return None     # a script from elsewhere, whatever reads it
+        return interpreter_name(image)
+
+    def _samples(self, path):
+        """The sample is known, so far, to have written the file or mounted
+        something over it: its writer came before in the process tree."""
+        return None in self.writers.get(path, ()) or any(None in self.mounts[point] for point in self._mounted(path))
+
+    def _mounted(self, path):
+        if not self.mounts:
+            return []
+        parts = path.split("/")
+        return [p for p in ("/".join(parts[:i]) for i in range(1, len(parts) + 1)) if p in self.mounts]
+
+    @staticmethod
+    def _files_given(info, program, cwd):
+        """The files and directories a package manager's command line and
+        APT_CONFIG name. A word is one when it reads as one, or `apt install
+        nginx` beside a directory nginx would be an install of the sample's;
+        dpkg and rpm take any word for one where they install (_TAKES_FILES)."""
+        _, options, words = command_words(info["cmdline"])
+        words = words + [o for o in options if "=" in o] + env_values(info["env"], "APT_CONFIG")
+        out = set()
+        any_word = program in ("dpkg", "rpm") and any(_TAKES_FILES.match(o) for o in options)
+        for word in words:
+            word = word.rsplit("=", 1)[-1]
+            if "/" in word or _PACKAGE_FILE.search(word) or word and any_word:
+                out.add(resolve(word, cwd))
+        return out - {"/", "."}
+
+    # -- at the end ----------------------------------------------------------------
+
+    def steered(self):
+        """{ManagerRun: why its work is the sample's}. A run's own packages may
+        change its sources and its programs (a vendor's postinst does), and
+        that makes the NEXT run the sample's only if this one was."""
+        paths = sorted(self.writers)
+        sources = [p for p in paths if _PACKAGE_SOURCES.match(p)]
+        why = {}
+
+        def the_samples(writers, run):
+            return any(w is None or w is not run and w in why for w in writers)
+
+        def reason(run):
+            for image in sorted(run.images):
+                if the_samples(self.writers.get(image, ()), run) or any(
+                        the_samples(self.mounts[point], run) for point in self._mounted(image)):
+                    return "it replaced the program " + image
+            for word in sorted(run.words):
+                if the_samples(self.writers.get(word, ()), run):
+                    return "it wrote " + word
+                for path in paths[bisect.bisect_left(paths, word + "/"):]:
+                    if not path.startswith(word + "/"):
+                        break
+                    if the_samples(self.writers[path], run):
+                        return "it wrote " + path
+            for path in sources:
+                if the_samples(self.writers[path], run):
+                    return "it wrote " + path
+            return "it was started by one of those" if run.parent in why else None
+
+        found = True
+        while found:
+            found = False
+            for run in self.runs:
+                if run not in why:
+                    because = reason(run)
+                    if because:
+                        why[run] = because
+                        found = True
+        return why
+
+
 # --- signature bases ----------------------------------------------------------
 
 
@@ -906,6 +1121,16 @@ class KernelSignature(DrakvufSignature):
     """Reads the kernel's side of the calls (Signature.kernel_calls)."""
 
     kernel_calls = True
+
+    def running(self, call, process):
+        """The Programs table, fed with `call` (after the FdTable)."""
+        programs = self.fds.programs
+        if programs.last is None:
+            # Processes the sample made go on at an address of its own
+            programs.taken.update(f.get("target_pid") for f in ((self.results or {}).get("trace_split") or {}).get("followed", ())
+                                  if str(f.get("how")).startswith("ptrace"))
+        programs.feed(call, process)
+        return programs
 
 
 def label(process):
@@ -983,14 +1208,19 @@ class PathSignature(KernelSignature):
 
     `require_success`: only what succeeded counts. A probe for a file that
     is not there is a check all the same, so discovery leaves it off.
-    `min_hits`: distinct (file or command, operation) entries to match."""
+    `min_hits`: distinct (file or command, operation) entries to match.
+
+    Not what a package manager of the system's does (Programs.manager), which
+    writes such files all day. A command line is the caller's: exempt is only
+    a package manager starting the next one. `held_for_manager`: the files it
+    wrote are kept for linux_package_manager_steered."""
 
     paths = ()
     commands = ()
     kinds = ("write",)
     require_success = True
     min_hits = 1
-    exclude_processes = PACKAGE_MANAGERS
+    held_for_manager = False
     _compiled = {}
 
     def __init__(self, *args, **kwargs):
@@ -999,23 +1229,30 @@ class PathSignature(KernelSignature):
         if cls not in PathSignature._compiled:
             PathSignature._compiled[cls] = (compile_all(cls.paths), compile_all(cls.commands, re.I))
         self.path_res, self.command_res = PathSignature._compiled[cls]
-        services = set()
+        services = {"kernel_clone", "do_execveat_common"}      # Programs
         for kind in self.kinds:
             services |= EVENT_SERVICES[kind]
-        if self.commands:
-            services.add("do_execveat_common")
         self.filter_apinames = frozenset(services)
+        self.fds = FdTable()
 
     def on_call(self, call, process):
-        if process.get("process_name") in self.exclude_processes:
-            return None
+        pid = process.get("process_id")
+        self.fds.feed(call, pid)
+        programs = self.running(call, process)
         info = exec_info(call)
         if info is not None:
             cmdline = info["cmdline"] or info["image"]
-            if self.command_res and any_match(self.command_res, cmdline):
+            if self.command_res and not programs.exec_by_manager and any_match(self.command_res, cmdline):
                 self.hit({"command": cmdline, "process": label(process)})
             return None
         if not self.path_res:
+            return None
+        manager = programs.manager(pid)
+        if manager is not None:
+            if self.held_for_manager:
+                for path, kind, done in file_events(call):
+                    if kind == "write" and done and any_match(self.path_res, path):
+                        manager.held.setdefault(self.name, {})[path] = True
             return None
         for path, kind, done in file_events(call):
             if kind in self.kinds and (done or not self.require_success) and self.wanted(path, kind, call, process):

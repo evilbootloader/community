@@ -4,7 +4,7 @@
 
 from modules.signatures.drakvuf_utils import (
     FdTable, KernelSignature, PathSignature, arg, compile_all, descendants, label, name, ok, path_of,
-    plugin, process_tool, s32, to_int, u32,
+    plugin, s32, to_int, u32,
 )
 
 
@@ -74,7 +74,7 @@ class AntiDebugProcfsChecks(PathSignature):
         self.checks = {}        # pid -> [(entry, call index)] on its parent
 
     def wanted(self, path, kind, call, process):
-        if not PathSignature.wanted(self, path, kind, call, process) or process_tool(process):
+        if not PathSignature.wanted(self, path, kind, call, process) or self.fds.programs.process_tool(process.get("process_id")):
             return False
         pid, parent = process.get("process_id"), process.get("parent_id")
         self.inspected.setdefault(pid, set()).add(path.split("/")[2])

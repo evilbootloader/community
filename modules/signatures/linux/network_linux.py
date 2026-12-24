@@ -428,11 +428,17 @@ class IcmpSocket(KernelSignature):
     severity = 1
     categories = ["network"]
     ttps = ["T1095"]
-    filter_apinames = {"socket"}
+    filter_apinames = {"socket", "do_execveat_common", "kernel_clone"}
+
+    def __init__(self, *args, **kwargs):
+        KernelSignature.__init__(self, *args, **kwargs)
+        self.fds = FdTable()
 
     def on_call(self, call, process):
-        if ok(call) and u32(arg(call, "domain")) in (AF_INET, AF_INET6) and \
-                u32(arg(call, "protocol")) in (IPPROTO_ICMP, IPPROTO_ICMPV6) and process.get("process_name") not in ("ping", "ping6"):
+        self.fds.feed(call, process.get("process_id"))
+        program = self.running(call, process).name(process.get("process_id"))
+        if name(call) == "socket" and ok(call) and u32(arg(call, "domain")) in (AF_INET, AF_INET6) and \
+                u32(arg(call, "protocol")) in (IPPROTO_ICMP, IPPROTO_ICMPV6) and program not in ("ping", "ping6"):
             self.hit({"socket": "ICMP type={}".format((u32(arg(call, "type")) or 0) & 0xF), "process": label(process)})
         return None
 

@@ -3,7 +3,7 @@
 
 from modules.signatures.drakvuf_utils import (
     HOME, FdTable, KernelSignature, PathSignature, CommandSignature, arg, compile_all, any_match, endpoint,
-    ip_kind, label, name, ok, path_of, payload, process_tool, ret, to_int,
+    ip_kind, label, name, ok, path_of, payload, ret, to_int,
 )
 
 
@@ -147,7 +147,7 @@ class ProcKillerScan(KernelSignature):
     severity = 3
     categories = ["bot", "discovery"]
     ttps = ["T1057", "T1489"]
-    filter_apinames = FdTable.APIS | {"getdents64", "getdents", "readdir", "readlink", "readlinkat"}
+    filter_apinames = FdTable.APIS | {"getdents64", "getdents", "readdir", "readlink", "readlinkat", "do_execveat_common"}
     SWEEPS = 5
     PIDS = 20
     _OPENS = frozenset(("open", "openat", "openat2", "readlink", "readlinkat"))
@@ -165,7 +165,7 @@ class ProcKillerScan(KernelSignature):
     def on_call(self, call, process):
         pid = process.get("process_id")
         self.fds.feed(call, pid)
-        if process_tool(process):
+        if self.running(call, process).process_tool(pid):
             return None
         service = name(call)
         times = 1 + (to_int(call.get("repeated")) or 0)
