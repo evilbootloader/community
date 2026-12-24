@@ -361,7 +361,7 @@ class SetuidSetgid(KernelSignature):
             entry = self.fds.get(pid, arg(call, "fd")) or {}
             target = entry.get("path") or arg(call, "FileName")
         else:
-            target = path_of(call, self.fds.cwd.get(pid))
+            target = path_of(call)
         self.hit({"file": target, "mode": oct(mode & 0o7777), "process": label(process)})
         return None
 

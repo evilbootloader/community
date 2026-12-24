@@ -7,7 +7,7 @@ import re
 from modules.signatures.drakvuf_utils import (
     BLK_WIPE, CommandSignature, EXIT_SERVICES, FdTable, KernelSignature, LINUX_REBOOT_CMD, LINUX_REBOOT_MAGIC1, PathSignature,
     RENAME_SERVICES, UNLINK_SERVICES, any_match, arg, compile_all, descendants, exec_info, file_events, label, name,
-    ok, path_of, s32, to_int, u32,
+    new_path, ok, path_of, s32, to_int, u32,
 )
 
 _USER_DATA = re.compile(r"^(?:/home/|/root/|/srv/|/var/www/|/var/lib/(?:mysql|postgresql|docker)/|/opt/|/mnt/|/media/|/vmfs/)")
@@ -24,30 +24,27 @@ class RansomwareFileModifications(KernelSignature):
     confidence = 80
     categories = ["ransomware"]
     ttps = ["T1486"]
-    filter_apinames = set(RENAME_SERVICES) | set(UNLINK_SERVICES) | {"open", "openat", "openat2", "chdir", "kernel_clone"}
+    filter_apinames = set(RENAME_SERVICES) | set(UNLINK_SERVICES) | {"open", "openat", "openat2"}
     THRESHOLD = 20
 
     def __init__(self, *args, **kwargs):
         KernelSignature.__init__(self, *args, **kwargs)
-        self.fds = FdTable()
         self.extensions = {}
         self.rewritten = set()
         self.deleted_after_rewrite = set()
 
     def on_call(self, call, process):
-        pid = process.get("process_id")
-        self.fds.feed(call, pid)
         service = name(call)
         if not ok(call):
             return None
         if service in RENAME_SERVICES:
-            old, new = str(arg(call, "oldpath") or ""), str(arg(call, "newpath") or "")
-            if new.startswith(old + ".") and (_USER_DATA.match(old) or not old.startswith("/")):
+            old, new = path_of(call) or "", new_path(call) or ""
+            if old and new.startswith(old + ".") and (_USER_DATA.match(old) or not old.startswith("/")):
                 ext = new[len(old) + 1:]
                 if 1 <= len(ext) <= 40 and "/" not in ext:
                     self.extensions.setdefault(ext, set()).add(old)
             return None
-        for path, kind, done in file_events(call, self.fds.cwd.get(pid)):
+        for path, kind, done in file_events(call):
             if not _USER_DATA.match(path) or _SKIP_EXT.search(path):
                 continue
             if kind == "truncate":
@@ -128,26 +125,23 @@ class MassDeletion(KernelSignature):
     categories = ["wiper"]
     confidence = 70
     ttps = ["T1485"]
-    filter_apinames = set(UNLINK_SERVICES) | {"do_execveat_common", "chdir", "kernel_clone"}
+    filter_apinames = set(UNLINK_SERVICES) | {"do_execveat_common"}
     THRESHOLD = 100
     _COMMANDS = compile_all((r"rm\s+(?:-\S+\s+)*-[a-zA-Z]*r[a-zA-Z]*f?\s+(?:--no-preserve-root\s+)?/(?:\s|\*|$)",
                              r"rm\s+.*--no-preserve-root", r"(?:shred|wipe|srm)\s+(?:-\S+\s+)*.*(?:-r|/home|/etc|/var)"))
 
     def __init__(self, *args, **kwargs):
         KernelSignature.__init__(self, *args, **kwargs)
-        self.fds = FdTable()
         self.deleted = set()
 
     def on_call(self, call, process):
-        pid = process.get("process_id")
-        self.fds.feed(call, pid)
         info = exec_info(call)
         if info is not None:
             if any_match(self._COMMANDS, info["cmdline"]):
                 self.hit({"command": info["cmdline"], "process": label(process)})
             return None
         if name(call) in UNLINK_SERVICES and ok(call):
-            path = path_of(call, self.fds.cwd.get(pid)) or ""
+            path = path_of(call) or ""
             if not path.startswith(("/tmp/", "/var/tmp/", "/dev/shm/", "/proc/", "/run/")):
                 self.deleted.add(path)
         return None
@@ -293,7 +287,7 @@ class Daemonize(KernelSignature):
     severity = 1
     categories = ["generic"]
     ttps = ["T1543"]
-    filter_apinames = FdTable.APIS | {"setsid"} | EXIT_SERVICES
+    filter_apinames = FdTable.APIS | {"setsid", "chdir"} | EXIT_SERVICES
     # Calls of the ones seen here a parent may make between its fork and
     # its exit and still have "exited right after": closing what it had open.
     PARENT_CALLS = 4
@@ -343,7 +337,7 @@ class Daemonize(KernelSignature):
             since[1] += 1
         if service == "setsid" and ok(call):
             self._step(pid, "setsid")
-        elif service == "chdir" and ok(call) and self.fds.cwd.get(pid) == "/":
+        elif service == "chdir" and ok(call) and path_of(call) == "/":
             self._step(pid, "chdir /")
         elif service in ("dup2", "dup3") and ok(call):
             entry = self.fds.get(pid, arg(call, "newfd")) or {}

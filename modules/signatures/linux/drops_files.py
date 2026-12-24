@@ -4,7 +4,7 @@
 # values as strings and counted every open as a drop.
 
 from lib.cuckoo.common.abstracts import Signature
-from modules.signatures.drakvuf_utils import FdTable, OPEN_SERVICES, O_CREAT, arg, label, name, ok, path_of, to_int
+from modules.signatures.drakvuf_utils import OPEN_SERVICES, O_CREAT, arg, label, name, ok, path_of, to_int
 
 PSEUDO = ("/proc/", "/sys/", "/dev/", "/run/user/")
 
@@ -22,21 +22,18 @@ class LinuxDropsFiles(Signature):
     ttps = []  # MITRE v6,7,8
     mbcs = []
 
-    filter_apinames = set(OPEN_SERVICES) | {"chdir", "kernel_clone"}
+    filter_apinames = set(OPEN_SERVICES)
 
     def __init__(self, *args, **kwargs):
         Signature.__init__(self, *args, **kwargs)
-        self.fds = FdTable()
         self.dropped = set()
 
     def on_call(self, call, process):
-        pid = process.get("process_id")
-        self.fds.feed(call, pid)
         if name(call) not in OPEN_SERVICES or not ok(call):
             return None
         if name(call) != "creat" and not (to_int(arg(call, "flags")) or 0) & O_CREAT:
             return None
-        path = path_of(call, self.fds.cwd.get(pid))
+        path = path_of(call)
         if path and not path.startswith(PSEUDO) and path not in self.dropped:
             self.dropped.add(path)
             if len(self.dropped) <= 50:

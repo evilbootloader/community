@@ -37,7 +37,7 @@ class LinuxDeletesFiles(Signature):
             return None
         path = None
         if service in ("unlink", "unlinkat", "truncate", "truncate64"):
-            path = path_of(call, self.fds.cwd.get(pid))
+            path = path_of(call)
         # i386's ftruncate64 has the length in two halves
         elif service in ("ftruncate", "ftruncate64") and not any(
                 to_int(arg(call, key)) for key in ("length", "length_lo", "length_hi")):
@@ -46,7 +46,7 @@ class LinuxDeletesFiles(Signature):
                 (to_int(arg(call, "flags")) or 0) & (O_TRUNC | O_CREAT) == O_TRUNC:
             # O_CREAT|O_TRUNC is fopen(path, "w") making a file, whether
             # one was there or not; O_TRUNC alone empties one that was.
-            path = path_of(call, self.fds.cwd.get(pid))
+            path = path_of(call)
         if path and not path.startswith(("/proc/", "/sys/", "/dev/")) and path not in self.deleted:
             self.deleted.add(path)
             if len(self.deleted) <= 50:

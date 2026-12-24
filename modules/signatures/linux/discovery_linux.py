@@ -114,7 +114,7 @@ class ProcessDiscovery(KernelSignature):
             if any_match(self._COMMANDS, info_cmd):
                 self.hit({"command": info_cmd, "process": label(process)})
             return None
-        path = path_of(call, self.fds.cwd.get(pid)) if service not in FdTable.APIS or service.startswith("open") else None
+        path = path_of(call) if service not in FdTable.APIS or service.startswith("open") else None
         if not path:
             return None
         parts = path.split("/")
@@ -178,7 +178,7 @@ class ProcKillerScan(KernelSignature):
         if service not in self._OPENS:
             return None
         # i386 and static programs say open/readlink, x64 libcs openat/readlinkat
-        path = path_of(call, self.fds.cwd.get(pid)) or ""
+        path = path_of(call) or ""
         if path == "/proc":
             if service.startswith("open") and ok(call):
                 self.opened[pid] = self.opened.get(pid, 0) + times

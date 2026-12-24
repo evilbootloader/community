@@ -6,7 +6,7 @@ import re
 
 from modules.signatures.drakvuf_utils import (
     AF_INET, AF_INET6, ENOEXEC, EXECVE_SERVICES, INTERPRETERS, SHELLS, CommandSignature, FdTable, FileLineage,
-    KernelSignature, any_match, chmod_x_targets, compile_all, downloads, errno_of, exec_cwd, exec_info,
+    KernelSignature, any_match, chmod_x_targets, compile_all, downloads, errno_of, exec_info,
     interpreter_name, ip_kind, label, name, path_of, resolve, script_of,
 )
 
@@ -122,7 +122,7 @@ class DownloadExecuteLoop(KernelSignature):
         info = exec_info(call)
         if info is None:
             return None
-        cwd = exec_cwd(info)
+        cwd = info["cwd"]
         for found in downloads(info["cmdline"]):
             key = (found["host"], found["port"], found["directory"])
             self.urls.setdefault(key, {}).setdefault(found["url"], set()).add(found["tool"])
@@ -161,25 +161,23 @@ class ExecFormatErrorLoop(KernelSignature):
     severity = 2
     categories = ["dropper", "bot"]
     ttps = ["T1204", "T1204.002"]
-    filter_apinames = set(EXECVE_SERVICES) | {"do_execveat_common", "chdir", "kernel_clone"}
+    filter_apinames = set(EXECVE_SERVICES) | {"do_execveat_common"}
     PROCESSES = 2
 
     def __init__(self, *args, **kwargs):
         KernelSignature.__init__(self, *args, **kwargs)
-        self.fds = FdTable()
         self.failed = {}        # pid -> label
         self.files = set()
         self.fallbacks = {}     # command line -> times
 
     def on_call(self, call, process):
         pid = process.get("process_id")
-        self.fds.feed(call, pid)
         if name(call) in EXECVE_SERVICES:
             if errno_of(call) == ENOEXEC:
                 self.failed[pid] = label(process)
                 # the syscall plugin prints execve's filename from DRAKVUF's
                 # fix of its argument table on; before, nothing
-                path = path_of(call, self.fds.cwd.get(pid))
+                path = path_of(call)
                 if path:
                     self.files.add(path)
             return None
@@ -233,13 +231,13 @@ class ChmodThenExec(KernelSignature):
         if name(call) in EXECVE_SERVICES:
             # a failed exec: procmon has no record of it, the syscall has its
             # filename (once DRAKVUF prints it)
-            path = path_of(call, self.fds.cwd.get(pid))
+            path = path_of(call)
             if path and errno_of(call):
                 self._ran(path, "exec failed", path, process)
             return None
         info = exec_info(call)
         if info is not None:
-            cwd = exec_cwd(info, self.fds.cwd.get(pid))
+            cwd = info["cwd"]
             command = info["cmdline"] or info["image"]
             if not any(self._ran(resolve(path, cwd), "exec", command, process)
                        for path in dict.fromkeys((info["image"], info["filename"])) if path):

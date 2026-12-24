@@ -231,36 +231,12 @@ def open_reads(flags):
 
 # --- paths ------------------------------------------------------------------
 
-# The services that take a path, and the argument(s) it is in. A filetracer
-# record of the same syscall adds `FileName`, the path resolved in the
-# kernel -- wrong for /proc and /sys files written through an fd (it prints
-# /2033/oom_score_adj for /proc/self/oom_score_adj), so the syscall's own
-# argument comes first and FileName only fills in a relative one.
-#
-# The names are DRAKVUF's syscall tables' (linux-offsets' x64 and i386
-# ones). An i386 task has its own services beside the shared ones --
-# stat64, lstat64, fstatat64, chown32, truncate64, utimensat_time64 -- and
-# the tables print the newer *at2 calls' arguments as the kernel names them
-# (dfd, filename) where the older ones have libc's (dirfd, pathname).
-PATH_SERVICES = {
-    "open": ("pathname",), "openat": ("pathname",), "openat2": ("pathname", "filename"),
-    "creat": ("pathname",), "truncate": ("pathname",), "truncate64": ("path",), "unlink": ("pathname",),
-    "unlinkat": ("pathname",), "chmod": ("pathname",), "fchmodat": ("pathname",),
-    "fchmodat2": ("pathname", "filename"), "chown": ("pathname",), "fchownat": ("pathname",),
-    "lchown": ("pathname",), "chown32": ("filename",), "lchown32": ("filename",),
-    "mknod": ("pathname",), "mknodat": ("pathname",),
-    "mkdir": ("pathname",), "mkdirat": ("pathname",), "rmdir": ("pathname",),
-    "utime": ("filename",), "utimes": ("filename",), "futimesat": ("pathname",),
-    "utimensat": ("pathname",), "utimensat_time64": ("filename",),
-    "access": ("pathname",), "faccessat": ("pathname",), "faccessat2": ("pathname", "filename"),
-    "stat": ("pathname", "filename"), "lstat": ("pathname", "filename"),
-    "stat64": ("filename",), "lstat64": ("filename",), "oldstat": ("filename",), "oldlstat": ("filename",),
-    "newfstatat": ("pathname", "filename"), "fstatat64": ("filename",), "statx": ("pathname",),
-    "readlink": ("pathname", "path"), "readlinkat": ("pathname",),
-    "chdir": ("path",), "chroot": ("path",), "setxattr": ("path",),
-    "lsetxattr": ("path",), "getxattr": ("path",), "execve": ("filename", "pathname"),
-    "execveat": ("filename", "pathname"),
-}
+# Which file a call names is not decided here. `filename`, and `newname` for the
+# name a rename or a link gives, are sandboxd's (postprocessing/linux_paths.py):
+# absolute when the trace says what the name is relative to, by a dirfd, a chdir
+# or the kernel's own working directory; as passed when it does not, and then no
+# pattern that starts at the root matches. The arguments stay as passed. The PWD
+# of an exec is no source: it is text the sample chose.
 RENAME_SERVICES = frozenset(("rename", "renameat", "renameat2"))
 LINK_SERVICES = frozenset(("link", "linkat", "symlink", "symlinkat"))
 OPEN_SERVICES = frozenset(("open", "openat", "openat2", "creat"))
@@ -283,48 +259,17 @@ def _clean(path):
     return path
 
 
-_PATH_TEXT = re.compile(r"^[\w./+\-@~ ,:#%()\[\]{}!^&']+$")
+def path_of(call):
+    """The file a path-taking call names; for a rename or a link the old one."""
+    return _clean(call.get("filename"))
 
 
-def plausible_path(path):
-    """`path` reads as a file name. The fourth argument of an x64 syscall
-    (renameat's and linkat's newpath among them) is, in traces before
-    DRAKVUF read r10 for it, a string read at rcx -- the instructions after
-    the `syscall`, glibc's `cmp rax, -4096`: "H=" and then whatever bytes
-    follow. Those are not names anyone gives a file: control or non-ASCII
-    bytes, `=`, `<`, `$`."""
-    path = _clean(path)
-    return path if path and _PATH_TEXT.match(path) else None
+def new_path(call):
+    """The name a rename or a link gives; None when the record has none."""
+    return _clean(call.get("newname"))
 
 
-def new_path(call, cwd=None):
-    """The name a rename or link gives, absolute when it can be made so;
-    None when the record's value is not a name (plausible_path)."""
-    return _abs(plausible_path(arg(call, "newpath", "linkpath")), cwd)
-
-
-def path_of(call, cwd=None):
-    """The path a path-taking call names, absolute when it can be made so."""
-    service = name(call)
-    keys = PATH_SERVICES.get(service, ("pathname", "filename", "path"))
-    path = None
-    for key in keys:
-        path = _clean(arg(call, key))
-        if path:
-            break
-    resolved = _clean(arg(call, "FileName"))
-    if path is None:
-        return resolved
-    if path.startswith("/"):
-        return posixpath.normpath(path)
-    if resolved and resolved.startswith("/"):
-        return resolved
-    if cwd:
-        return posixpath.normpath(posixpath.join(cwd, path))
-    return path
-
-
-def written_paths(call, cwd=None):
+def written_paths(call):
     """The paths a path-taking call creates or changes, [(path, how)]."""
     service = name(call)
     if not ok(call):
@@ -332,26 +277,21 @@ def written_paths(call, cwd=None):
     out = []
     if service in OPEN_SERVICES:
         if service == "creat" or open_writes(arg(call, "flags")):
-            out.append((path_of(call, cwd), "open-write"))
+            out.append((path_of(call), "open-write"))
     elif service in RENAME_SERVICES:
-        out.append((new_path(call, cwd), "rename-to"))
+        out.append((new_path(call), "rename-to"))
     elif service in LINK_SERVICES:
-        out.append((new_path(call, cwd), "link"))
+        out.append((new_path(call), "link"))
     elif service in TRUNCATE_SERVICES or service in ("mknod", "mknodat", "mkdir", "mkdirat"):
-        out.append((path_of(call, cwd), service))
+        out.append((path_of(call), service))
     elif service in WRITE_SERVICES:
-        # filetracer's resolved path of the fd (a /proc or /sys path is
-        # wrong, see PATH_SERVICES; FdTable is right for those).
+        # filetracer's path of the fd. In a trace from before 2026-11-13 it
+        # has no mount (/2033/oom_score_adj for /proc/2033/oom_score_adj);
+        # FdTable has the name the file was opened by.
         filename = _clean(arg(call, "FileName"))
         if filename:
             out.append((filename, "write"))
     return [(p, how) for p, how in out if p]
-
-
-def _abs(path, cwd):
-    if path and not path.startswith("/") and cwd:
-        return posixpath.normpath(posixpath.join(cwd, path))
-    return path
 
 
 def any_match(patterns, text):
@@ -419,13 +359,10 @@ def exec_info(call):
         "euid": to_int(values.get("euid")),
         "oeuid": to_int(values.get("oeuid")),
         "ouid": to_int(values.get("ouid")),
+        # where the command line's relative names start (linux_paths); None
+        # when the trace does not say
+        "cwd": call.get("cwd"),
     }
-
-
-def exec_cwd(info, fallback=None):
-    """The directory an exec'd command line's relative names are in: the
-    PWD the shell that ran it exported, else `fallback` (FdTable.cwd)."""
-    return env_value(info["env"], "PWD") or fallback
 
 
 def resolve(path, cwd=None):
@@ -735,7 +672,7 @@ class FdTable:
     """What each fd of each process is: a file (path, open flags), a memfd,
     a socket (domain, type, the endpoint connected to), a directory, a
     pipe end. Fed with every call the signature sees in order; a child
-    inherits its parent's table at kernel_clone, its cwd too.
+    inherits its parent's table at kernel_clone.
 
     unixsocketmon names a connect/bind/listen's endpoint but not its fd;
     the syscall plugin's record of the same call names the fd. trace_split
@@ -750,7 +687,7 @@ class FdTable:
 
     APIS = frozenset(("open", "openat", "openat2", "creat", "memfd_create", "socket", "socketpair",
                       "connect", "bind", "listen", "accept", "accept4", "dup", "dup2", "dup3",
-                      "close", "chdir", "kernel_clone", "pipe", "pipe2"))
+                      "close", "kernel_clone", "pipe", "pipe2"))
     _ENDPOINT_KEYS = ("protocol", "remoteip", "remoteport", "localip", "localport", "remotepath",
                       "localpath", "sockettype")
 
@@ -758,7 +695,6 @@ class FdTable:
         self.last = None        # the call fed last
         self.closed = None      # what the fd was that it closed, None for one in no table
         self.fds = {}           # pid -> ForkMap {fd: dict}
-        self.cwd = {}           # pid -> path
         self.pending_ep = {}    # (pid, tid) -> (service, endpoint fields) from unixsocketmon
         self.pending_fd = {}    # (pid, tid) -> (service, fd) from the syscall plugin
 
@@ -809,13 +745,6 @@ class FdTable:
             child = to_int(arg(call, "ProcessId", "NewPid"))
             if child is not None and child != pid:
                 self.fds[child] = table.fork()
-                if pid in self.cwd:
-                    self.cwd[child] = self.cwd[pid]
-            return
-        if service == "chdir":
-            path = path_of(call, self.cwd.get(pid))
-            if ok(call) and path:
-                self.cwd[pid] = path
             return
         if service == "close":
             fd = s32(arg(call, "fd", "FileHandle"))
@@ -842,7 +771,7 @@ class FdTable:
             flags = to_int(arg(call, "flags")) or 0
             if service == "creat":
                 flags |= O_CREAT | O_WRONLY | O_TRUNC
-            table[result] = {"kind": "file", "path": path_of(call, self.cwd.get(pid)), "flags": flags}
+            table[result] = {"kind": "file", "path": path_of(call), "flags": flags}
         elif service == "memfd_create":
             table[result] = {"kind": "memfd", "path": "memfd:" + str(arg(call, "name") or "")}
         elif service == "socket":
@@ -863,8 +792,8 @@ class FileLineage:
     name each has now: a dropper's `wget -O a; chmod +x a; mv a b; ./b`
     runs what it downloaded, and neither the chmod nor the exec names the
     file the other does. Followed through rename and link syscalls and
-    through mv, cp, ln and install command lines (the syscall alone is not
-    enough: see plausible_path); fed with every call after the FdTable."""
+    through mv, cp, ln and install command lines (an old trace's renameat2
+    has no readable new name); fed with every call after the FdTable."""
 
     APIS = FdTable.APIS | OPEN_SERVICES | RENAME_SERVICES | LINK_SERVICES | CHMOD_SERVICES | {"do_execveat_common"}
 
@@ -889,7 +818,7 @@ class FileLineage:
         service = name(call)
         info = exec_info(call)
         if info is not None:
-            cwd = exec_cwd(info, self.fds.cwd.get(pid))
+            cwd = info["cwd"]
             for target in chmod_x_targets(info["cmdline"]):
                 self._note(resolve(target, cwd), "made_executable_by", label(process))
             program = base(info["cmdline"])
@@ -898,21 +827,20 @@ class FileLineage:
             return
         if not ok(call):
             return
-        cwd = self.fds.cwd.get(pid)
         if service in CHMOD_SERVICES:
             mode = to_int(arg(call, "mode"))
             if mode is not None and mode & 0o111:
                 if service == "fchmod":
                     path = (self.fds.get(pid, arg(call, "fd")) or {}).get("path")
                 else:
-                    path = path_of(call, cwd)
+                    path = path_of(call)
                 self._note(path, "made_executable_by", label(process))
         elif service in RENAME_SERVICES or service in LINK_SERVICES:
-            old = _abs(_clean(arg(call, "oldpath", "target")), cwd)
+            old = path_of(call)
             if old and not service.startswith("symlink"):
-                self._carry(old, new_path(call, cwd), move=service in RENAME_SERVICES)
+                self._carry(old, new_path(call), move=service in RENAME_SERVICES)
         elif service in OPEN_SERVICES:
-            for path, _ in written_paths(call, cwd):
+            for path, _ in written_paths(call):
                 self._note(path, "written_by", label(process))
 
 
@@ -1003,7 +931,7 @@ EVENT_SERVICES = {
 }
 
 
-def file_events(call, cwd=None):
+def file_events(call):
     """What a path-taking call did to which file: [(path, kind, succeeded)],
     kind one of write (created or opened to change), truncate, read, delete
     (unlinked, or renamed away), probe (opened, stat'ed or checked in any
@@ -1011,7 +939,7 @@ def file_events(call, cwd=None):
     service = name(call)
     done = ok(call)
     if service in OPEN_SERVICES:
-        path = path_of(call, cwd)
+        path = path_of(call)
         if not path:
             return []
         if service == "creat":
@@ -1026,12 +954,11 @@ def file_events(call, cwd=None):
             out.append((path, "read", done))
         return out
     if service in RENAME_SERVICES:
-        new, old = new_path(call, cwd), _abs(_clean(arg(call, "oldpath")), cwd)
-        return [(p, k, done) for p, k in ((new, "write"), (old, "delete")) if p]
+        return [(p, k, done) for p, k in ((new_path(call), "write"), (path_of(call), "delete")) if p]
     if service in LINK_SERVICES:
-        new = new_path(call, cwd)
+        new = new_path(call)
         return [(new, "write", done)] if new else []
-    path = path_of(call, cwd)
+    path = path_of(call)
     if not path:
         return []
     if service in UNLINK_SERVICES:
@@ -1069,17 +996,14 @@ class PathSignature(KernelSignature):
         if cls not in PathSignature._compiled:
             PathSignature._compiled[cls] = (compile_all(cls.paths), compile_all(cls.commands, re.I))
         self.path_res, self.command_res = PathSignature._compiled[cls]
-        services = {"chdir", "kernel_clone"}
+        services = set()
         for kind in self.kinds:
             services |= EVENT_SERVICES[kind]
         if self.commands:
             services.add("do_execveat_common")
         self.filter_apinames = frozenset(services)
-        self.fds = FdTable()
 
     def on_call(self, call, process):
-        pid = process.get("process_id")
-        self.fds.feed(call, pid)
         if process.get("process_name") in self.exclude_processes:
             return None
         info = exec_info(call)
@@ -1090,7 +1014,7 @@ class PathSignature(KernelSignature):
             return None
         if not self.path_res:
             return None
-        for path, kind, done in file_events(call, self.fds.cwd.get(pid)):
+        for path, kind, done in file_events(call):
             if kind in self.kinds and (done or not self.require_success) and self.wanted(path, kind, call, process):
                 self.hit({"file": path, "operation": kind, "process": label(process)})
         return None

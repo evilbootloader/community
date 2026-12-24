@@ -5,7 +5,7 @@ import posixpath
 from modules.signatures.drakvuf_utils import (
     HOME, CommandSignature, FdTable, FileLineage, KernelSignature, PathSignature, LINUX_REBOOT_CMD, LINUX_REBOOT_MAGIC1,
     MMAP_SERVICES, MS_BIND, PROT_EXEC, PROT_WRITE, RENAME_SERVICES, TIOCSTI, UNLINK_SERVICES, UTIME_SERVICES, WDIOC,
-    any_match, arg, args, base, compile_all, exec_cwd, exec_info, label, mask_bits, mmap_anonymous, moved_files, name,
+    any_match, arg, args, base, compile_all, exec_info, label, mask_bits, mmap_anonymous, moved_files, name,
     new_path, ok, path_of, resolve, s32, script_of, to_int, u32,
 )
 
@@ -186,16 +186,13 @@ class SelfDeletion(KernelSignature):
     severity = 2
     categories = ["stealth"]
     ttps = ["T1070", "T1070.004"]
-    filter_apinames = set(UNLINK_SERVICES) | {"do_execveat_common", "chdir", "kernel_clone"}
+    filter_apinames = set(UNLINK_SERVICES) | {"do_execveat_common"}
 
     def __init__(self, *args, **kwargs):
         KernelSignature.__init__(self, *args, **kwargs)
-        self.fds = FdTable()
         self.images = set()
 
     def on_call(self, call, process):
-        pid = process.get("process_id")
-        self.fds.feed(call, pid)
         info = exec_info(call)
         if info is not None:
             if info["image"]:
@@ -209,7 +206,7 @@ class SelfDeletion(KernelSignature):
         if process.get("module_path"):
             self.images.add(process["module_path"])
         if name(call) in UNLINK_SERVICES and ok(call):
-            path = path_of(call, self.fds.cwd.get(pid))
+            path = path_of(call)
             if path in self.images:
                 self.hit({"deleted": path, "process": label(process)})
         return None
@@ -227,16 +224,14 @@ class SelfRename(KernelSignature):
     severity = 2
     categories = ["stealth"]
     ttps = ["T1036", "T1564", "T1564.001"]
-    filter_apinames = set(RENAME_SERVICES) | {"do_execveat_common", "chdir", "kernel_clone"}
+    filter_apinames = set(RENAME_SERVICES) | {"do_execveat_common", "kernel_clone"}
 
     def __init__(self, *args, **kwargs):
         KernelSignature.__init__(self, *args, **kwargs)
-        self.fds = FdTable()
         self.images = {}        # pid -> the paths its image has
 
     def on_call(self, call, process):
         pid = process.get("process_id")
-        self.fds.feed(call, pid)
         service = name(call)
         images = self.images.setdefault(pid, set())
         if service == "kernel_clone":
@@ -247,7 +242,7 @@ class SelfRename(KernelSignature):
         info = exec_info(call)
         if info is not None:
             # what this process was until now: the script whose shell forked it
-            cwd = exec_cwd(info, self.fds.cwd.get(pid))
+            cwd = info["cwd"]
             for source, destination in moved_files(info) if base(info["cmdline"]) == "mv" else ():
                 if resolve(source, cwd) in images:
                     self._renamed(resolve(source, cwd), resolve(destination, cwd), process, info["cmdline"])
@@ -256,10 +251,9 @@ class SelfRename(KernelSignature):
             return None
         if service not in RENAME_SERVICES or not ok(call):
             return None
-        old = resolve(str(arg(call, "oldpath") or ""), self.fds.cwd.get(pid))
+        old = path_of(call)
         if old and (old in images or old == process.get("module_path")):
-            # before DRAKVUF's r10 fix an x64 renameat's newpath is not a name
-            self._renamed(old, new_path(call, self.fds.cwd.get(pid)), process)
+            self._renamed(old, new_path(call), process)
         return None
 
     def _renamed(self, old, new, process, command=None):
@@ -287,11 +281,7 @@ class MasqueradeDaemonName(KernelSignature):
     severity = 3
     categories = ["stealth"]
     ttps = ["T1036", "T1036.005"]
-    filter_apinames = set(RENAME_SERVICES) | {"do_execveat_common", "chdir", "kernel_clone"}
-
-    def __init__(self, *args, **kwargs):
-        KernelSignature.__init__(self, *args, **kwargs)
-        self.fds = FdTable()
+    filter_apinames = set(RENAME_SERVICES) | {"do_execveat_common"}
 
     def _check(self, path, how, process, command=None):
         # Only a full path says where the file is.
@@ -304,11 +294,9 @@ class MasqueradeDaemonName(KernelSignature):
             self.tally(entry, process)
 
     def on_call(self, call, process):
-        pid = process.get("process_id")
-        self.fds.feed(call, pid)
         info = exec_info(call)
         if info is not None:
-            cwd = exec_cwd(info, self.fds.cwd.get(pid))
+            cwd = info["cwd"]
             for _, destination in moved_files(info):
                 self._check(resolve(destination, cwd), base(info["cmdline"]), process, info["cmdline"])
             script = script_of(info)
@@ -318,7 +306,7 @@ class MasqueradeDaemonName(KernelSignature):
                 self._check(path, "exec", process)
         elif name(call) in RENAME_SERVICES and ok(call) and process.get("process_name") not in ("mv", "cp", "ln", "install"):
             # mv's own rename is its command line's, reported there
-            self._check(new_path(call, self.fds.cwd.get(pid)), "rename", process)
+            self._check(new_path(call), "rename", process)
         return None
 
 
@@ -331,7 +319,7 @@ class Timestomp(KernelSignature):
     severity = 2
     categories = ["stealth"]
     ttps = ["T1070", "T1070.006"]
-    filter_apinames = set(UTIME_SERVICES) | {"do_execveat_common", "chdir", "kernel_clone"}
+    filter_apinames = set(UTIME_SERVICES) | {"do_execveat_common"}
     _COMMANDS = compile_all((r"(?:^|[/\s])touch\s+(?:\S+\s+)*(?:-[acm]*[rdt]\b|--reference|--date|-[acm]*\s*-d)",))
     # Programs that set times to preserve them: copies, archives, package
     # managers, browsers unpacking add-ons.
@@ -339,13 +327,7 @@ class Timestomp(KernelSignature):
                              "gunzip", "xz", "zstd", "bzip2", "dpkg", "rpm", "apt", "snapd", "firefox", "chrome",
                              "chromium", "touch", "wget", "curl", "pip", "pip3", "python3"))
 
-    def __init__(self, *args, **kwargs):
-        KernelSignature.__init__(self, *args, **kwargs)
-        self.fds = FdTable()
-
     def on_call(self, call, process):
-        pid = process.get("process_id")
-        self.fds.feed(call, pid)
         info = exec_info(call)
         if info is not None:
             if any_match(self._COMMANDS, info["cmdline"]):
@@ -353,7 +335,7 @@ class Timestomp(KernelSignature):
             return None
         if name(call) in UTIME_SERVICES and ok(call) and to_int(arg(call, "times", "utimes")) not in (0, None) \
                 and process.get("process_name") not in self._PRESERVERS:
-            self.hit({"file": path_of(call, self.fds.cwd.get(pid)), "process": label(process)})
+            self.hit({"file": path_of(call), "process": label(process)})
         return None
 
 
@@ -550,7 +532,7 @@ class ExecutionFromUnusualPath(KernelSignature):
                     self.severity = 3
                 self.hit({"image": info["image"], "command": info["cmdline"], "process": label(process)})
             else:
-                script = resolve(script_of(info), exec_cwd(info, self.fds.cwd.get(pid)))
+                script = resolve(script_of(info), info["cwd"])
                 if script and any_match(self._PATHS, script) and self.files.get(script):
                     if "/." in script:
                         self.severity = 3
@@ -698,7 +680,7 @@ class WatchdogTampering(KernelSignature):
         self.fds.feed(call, pid)
         service = name(call)
         if service in ("open", "openat", "openat2") and ok(call):
-            path = path_of(call, self.fds.cwd.get(pid))
+            path = path_of(call)
             if any_match(self._DEVICES, path):
                 self.hit({"device": path, "process": label(process)})
         elif service == "ioctl" and u32(arg(call, "request")) in WDIOC:
@@ -718,20 +700,15 @@ class OomKillerEvasion(KernelSignature):
     severity = 1
     categories = ["stealth"]
     ttps = ["T1562"]
-    filter_apinames = {"setpriority", "do_execveat_common"} | FdTable.APIS
+    filter_apinames = {"setpriority", "do_execveat_common", "open", "openat"}
     _PATH = compile_all((r"^/proc/(?:self|thread-self)/(?:task/\d+/)?oom_(?:score_)?adj$",))
     _COMMANDS = compile_all((r"renice\s+(?:-n\s+)?-\d+", r"nice\s+-n\s*-\d+", r"choom\s+.*-n\s+-\d+"))
 
-    def __init__(self, *args, **kwargs):
-        KernelSignature.__init__(self, *args, **kwargs)
-        self.fds = FdTable()
-
     def on_call(self, call, process):
         pid = process.get("process_id")
-        self.fds.feed(call, pid)
         service = name(call)
         if service in ("open", "openat") and ok(call):
-            path = path_of(call, self.fds.cwd.get(pid))
+            path = path_of(call)
             own = path and path.startswith("/proc/{}/".format(pid)) and path.endswith(("/oom_score_adj", "/oom_adj"))
             if (own or any_match(self._PATH, path)) and (to_int(arg(call, "flags")) or 0) & 0o3:
                 self.hit({"file": path, "process": label(process)})
