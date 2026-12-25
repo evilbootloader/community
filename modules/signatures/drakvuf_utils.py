@@ -423,8 +423,10 @@ def exec_info(call):
     if name(call) != "do_execveat_common":
         return None
     values = args(call)
+    command = values.get("CommandLine") or ""
     return {
-        "cmdline": values.get("CommandLine") or "",
+        # procmon's word for a command line it could not read, and no program's name
+        "cmdline": "" if command == "(null)" else command,
         "image": values.get("ImagePathName") or values.get("FileName") or "",
         "filename": values.get("FileName") or "",
         "interp": values.get("interp") or "",
