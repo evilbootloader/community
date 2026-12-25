@@ -42,7 +42,11 @@ class InjectionCRT(Signature):
             self.handle_map = dict()
             self.lastprocess = process
 
-        if call["api"] == "OpenProcess" and call["status"] is True:
+        if call["api"] == "NtCreateUserProcess":
+            # As in injection_runpe: the number is a new child's now, and what
+            # CreateProcess does in that child is no injection
+            self.process_handles.discard(self.get_argument(call, "ProcessHandle"))
+        elif call["api"] == "OpenProcess" and call["status"] is True:
             # Both as text: a program that opens itself by its PID is not
             # another process
             if str(self.get_argument(call, "ProcessId")) != str(process["process_id"]):

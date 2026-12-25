@@ -43,7 +43,17 @@ class InjectionRUNPE(Signature):
             self.thread_map = dict()
             self.lastprocess = process
 
-        if call["api"] == "CreateProcessInternalW":
+        if call["api"] == "NtCreateUserProcess":
+            # Numbers just given out are no longer the handles of an earlier
+            # child. CreateProcess goes on to allocate in the new one, write
+            # into it and resume it, all before it returns: from the third
+            # child on, whose handle had an earlier one's number, any shell or
+            # installer injected code.
+            for name in ("ProcessHandle", "ThreadHandle"):
+                handle = self.get_argument(call, name)
+                self.process_handles.discard(handle)
+                self.thread_handles.discard(handle)
+        elif call["api"] == "CreateProcessInternalW":
             phandle = self.get_argument(call, "ProcessHandle")
             thandle = self.get_argument(call, "ThreadHandle")
             pid = self.get_argument(call, "ProcessId")
