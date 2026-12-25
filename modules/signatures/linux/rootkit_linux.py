@@ -4,7 +4,7 @@
 import re
 
 from modules.signatures.drakvuf_utils import (
-    CommandSignature, KernelSignature, PathSignature, any_match, arg, compile_all, env_value, exec_info, label,
+    CommandSignature, KernelSignature, PathSignature, any_match, arg, compile_all, env_values, exec_info, label,
     name, ok, plugin, to_int, u32,
 )
 
@@ -46,16 +46,16 @@ class LdPreloadEnvironment(KernelSignature):
         if not info:
             return None
         for var in ("LD_PRELOAD", "LD_AUDIT"):
-            value = env_value(info["env"], var)
-            entries = [e for e in re.split(r"[:\s]+", value or "") if e]
-            # A bare name (libmozsandbox.so) is looked up in the system's
-            # library path, like any NEEDED library.
-            if entries and not all("/" not in e or self._SYSTEM.match(e) for e in entries):
-                self.severity = 3
-                self.hit({var: value, "image": info["image"], "process": label(process)})
-        value = env_value(info["env"], "LD_LIBRARY_PATH")
-        if value and any_match(self._TEMP, value):
-            self.hit({"LD_LIBRARY_PATH": value, "image": info["image"], "process": label(process)})
+            for value in env_values(info["env"], var):
+                entries = [e for e in re.split(r"[:\s]+", value) if e]
+                # A bare name (libmozsandbox.so) is looked up in the system's
+                # library path, like any NEEDED library.
+                if entries and not all("/" not in e or self._SYSTEM.match(e) for e in entries):
+                    self.severity = 3
+                    self.hit({var: value, "image": info["image"], "process": label(process)})
+        for value in env_values(info["env"], "LD_LIBRARY_PATH"):
+            if any_match(self._TEMP, value):
+                self.hit({"LD_LIBRARY_PATH": value, "image": info["image"], "process": label(process)})
         return None
 
 

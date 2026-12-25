@@ -355,7 +355,7 @@ def exec_info(call):
         "image": values.get("ImagePathName") or values.get("FileName") or "",
         "filename": values.get("FileName") or "",
         "interp": values.get("interp") or "",
-        "env": values.get("Environment") or "",
+        "env": call.get("environment") or [],
         "euid": to_int(values.get("euid")),
         "oeuid": to_int(values.get("oeuid")),
         "ouid": to_int(values.get("ouid")),
@@ -492,13 +492,12 @@ def downloads(cmdline):
     return out
 
 
-def env_value(env, key):
-    """A variable of procmon's `Environment` (`K=V,K=V`, the variables in
-    sandboxd/data/procmon-envs.txt)."""
-    if not env:
-        return None
-    match = re.search(r"(?:^|,)" + re.escape(key) + r"=([^,]*)", env)
-    return match.group(1) if match else None
+def env_values(env, key):
+    """Every value the variable `key` has in an exec's environment
+    (exec_info's `env`: `NAME=value` strings of the variables in
+    sandboxd/data/procmon-envs.txt). A program can be given a name twice, and
+    which one counts is up to who reads it, so a signature looks at all."""
+    return [variable[len(key) + 1:] for variable in env if variable.startswith(key + "=")]
 
 
 def processes(results):

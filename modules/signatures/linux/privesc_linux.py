@@ -5,7 +5,7 @@ import posixpath
 
 from modules.signatures.drakvuf_utils import (
     CLONE_NEWNS, CLONE_NEWUSER, CommandSignature, KernelSignature, PathSignature, any_match, arg, base, compile_all,
-    env_value, exec_info, file_events, label, name, ok, path_of, to_int, u32,
+    env_values, exec_info, file_events, label, name, ok, path_of, to_int, u32,
 )
 
 # Programs that are setuid-root by design: an exec of one that raises the
@@ -60,9 +60,10 @@ class PwnKit(KernelSignature):
         info = exec_info(call)
         if not info or base(info["image"]) != "pkexec":
             return None
-        env = info["env"] or ""
-        if not info["cmdline"].strip() or env_value(env, "GCONV_PATH") or env_value(env, "CHARSET") or "pwnkit" in env.lower():
-            self.hit({"command": info["cmdline"] or "(empty argv)", "environment": env, "process": label(process)})
+        env = info["env"]
+        if not info["cmdline"].strip() or any(env_values(env, "GCONV_PATH")) or any(env_values(env, "CHARSET")) \
+                or any("pwnkit" in variable.lower() for variable in env):
+            self.hit({"command": info["cmdline"] or "(empty argv)", "environment": ",".join(env), "process": label(process)})
         return None
 
 
@@ -80,9 +81,9 @@ class LooneyTunables(KernelSignature):
 
     def on_call(self, call, process):
         info = exec_info(call)
-        value = env_value(info["env"], "GLIBC_TUNABLES") if info else None
-        if value and (value.count("=") > value.count(":") + 1 or len(value) > 512):
-            self.hit({"GLIBC_TUNABLES": value[:120], "image": info["image"], "process": label(process)})
+        for value in env_values(info["env"], "GLIBC_TUNABLES") if info else ():
+            if value.count("=") > value.count(":") + 1 or len(value) > 512:
+                self.hit({"GLIBC_TUNABLES": value[:120], "image": info["image"], "process": label(process)})
         return None
 
 
