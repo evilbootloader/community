@@ -101,6 +101,9 @@ class ReadsSelf(Signature):
 
         if self.is_office:
             return False
+        # Windows' own: it reads its file for the icon of every console window
+        if (process.get("module_path") or "").lower() == "c:\\windows\\system32\\conhost.exe":
+            return None
 
         if process is not self.lastprocess:
             self.lastprocess = process
