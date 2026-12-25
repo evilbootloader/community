@@ -5,7 +5,7 @@ import posixpath
 
 from modules.signatures.drakvuf_utils import (
     CLONE_NEWNS, CLONE_NEWUSER, CommandSignature, KernelSignature, PathSignature, any_match, arg, base, compile_all,
-    env_values, exec_info, file_events, label, name, ok, path_of, to_int, u32,
+    env_values, exec_info, file_events, label, name, ok, open_flags, path_of, to_int, u32,
 )
 
 # Programs that are setuid-root by design: an exec of one that raises the
@@ -126,7 +126,7 @@ class DirtyPipe(KernelSignature):
             if opened:
                 self.hit({"file": opened, "process": label(process)})
             return None
-        if ok(call) and not (to_int(arg(call, "flags")) or 0) & 0o3:
+        if ok(call) and not (open_flags(call) or 0) & 0o3:
             path = path_of(call) or ""
             if any_match(self._TARGETS, path):
                 self.last[thread] = path

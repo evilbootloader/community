@@ -216,17 +216,24 @@ def errno_of(call):
     return -result if -4095 <= result < 0 else 0
 
 
+def open_flags(call):
+    """The O_* bits of an open, None when the trace does not have them:
+    openat2 keeps them in a struct in the process's memory, and what a record
+    calls its `flags` can be that struct's address. sandboxd's
+    (postprocessing/linux_paths.py), whatever the call."""
+    return call.get("open_flags")
+
+
 def open_writes(flags):
-    """An open with these flags can change the file."""
-    flags = to_int(flags)
+    """An open with these flags can change the file. One whose flags are not
+    known may have: a write nobody could rule out is not called a read."""
     if flags is None:
-        return False
+        return True
     return bool(flags & O_ACCMODE in (O_WRONLY, O_RDWR) or flags & (O_CREAT | O_TRUNC | O_APPEND))
 
 
 def open_reads(flags):
-    flags = to_int(flags)
-    return flags is not None and flags & O_ACCMODE in (0, O_RDWR)
+    return flags is None or flags & O_ACCMODE in (0, O_RDWR)
 
 
 # --- paths ------------------------------------------------------------------
@@ -276,7 +283,7 @@ def written_paths(call):
         return []
     out = []
     if service in OPEN_SERVICES:
-        if service == "creat" or open_writes(arg(call, "flags")):
+        if open_writes(open_flags(call)):
             out.append((path_of(call), "open-write"))
     elif service in RENAME_SERVICES:
         out.append((new_path(call), "rename-to"))
@@ -767,10 +774,7 @@ class FdTable:
         if result is None or result < 0:
             return
         if service in OPEN_SERVICES:
-            flags = to_int(arg(call, "flags")) or 0
-            if service == "creat":
-                flags |= O_CREAT | O_WRONLY | O_TRUNC
-            table[result] = {"kind": "file", "path": path_of(call), "flags": flags}
+            table[result] = {"kind": "file", "path": path_of(call), "flags": open_flags(call)}
         elif service == "memfd_create":
             table[result] = {"kind": "memfd", "path": "memfd:" + str(arg(call, "name") or "")}
         elif service == "socket":
@@ -943,11 +947,11 @@ def file_events(call):
             return []
         if service == "creat":
             return [(path, "write", done), (path, "probe", done)]
-        flags = to_int(arg(call, "flags")) or 0
+        flags = open_flags(call)
         out = [(path, "probe", done)]
         if open_writes(flags):
             out.append((path, "write", done))
-        if flags & O_TRUNC:
+        if (flags or 0) & O_TRUNC:
             out.append((path, "truncate", done))
         if open_reads(flags):
             out.append((path, "read", done))

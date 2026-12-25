@@ -3,7 +3,7 @@
 # argument names and compared return values as strings ("0").
 
 from lib.cuckoo.common.abstracts import Signature
-from modules.signatures.drakvuf_utils import FdTable, OPEN_SERVICES, O_CREAT, O_TRUNC, arg, label, name, ok, path_of, to_int
+from modules.signatures.drakvuf_utils import FdTable, OPEN_SERVICES, O_CREAT, O_TRUNC, arg, label, name, ok, open_flags, path_of, to_int
 
 
 class LinuxDeletesFiles(Signature):
@@ -43,7 +43,7 @@ class LinuxDeletesFiles(Signature):
                 to_int(arg(call, key)) for key in ("length", "length_lo", "length_hi")):
             path = (self.fds.get(pid, arg(call, "fd")) or {}).get("path") or arg(call, "FileName")
         elif service in OPEN_SERVICES and service != "creat" and \
-                (to_int(arg(call, "flags")) or 0) & (O_TRUNC | O_CREAT) == O_TRUNC:
+                (open_flags(call) or 0) & (O_TRUNC | O_CREAT) == O_TRUNC:
             # O_CREAT|O_TRUNC is fopen(path, "w") making a file, whether
             # one was there or not; O_TRUNC alone empties one that was.
             path = path_of(call)

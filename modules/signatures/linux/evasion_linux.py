@@ -6,7 +6,7 @@ from modules.signatures.drakvuf_utils import (
     HOME, CommandSignature, FdTable, FileLineage, KernelSignature, PathSignature, LINUX_REBOOT_CMD, LINUX_REBOOT_MAGIC1,
     MMAP_SERVICES, MS_BIND, PROT_EXEC, PROT_WRITE, RENAME_SERVICES, TIOCSTI, UNLINK_SERVICES, UTIME_SERVICES, WDIOC,
     any_match, arg, args, base, compile_all, exec_info, label, mask_bits, mmap_anonymous, moved_files, name,
-    new_path, ok, path_of, resolve, s32, script_of, to_int, u32,
+    new_path, ok, open_flags, path_of, resolve, s32, script_of, to_int, u32,
 )
 
 # Names a process takes to pass for something else: kernel threads, and the
@@ -710,7 +710,7 @@ class OomKillerEvasion(KernelSignature):
         if service in ("open", "openat") and ok(call):
             path = path_of(call)
             own = path and path.startswith("/proc/{}/".format(pid)) and path.endswith(("/oom_score_adj", "/oom_adj"))
-            if (own or any_match(self._PATH, path)) and (to_int(arg(call, "flags")) or 0) & 0o3:
+            if (own or any_match(self._PATH, path)) and (open_flags(call) or 0) & 0o3:
                 self.hit({"file": path, "process": label(process)})
         elif service == "setpriority" and ok(call):
             prio = s32(arg(call, "prio"))

@@ -7,7 +7,7 @@ import re
 from modules.signatures.drakvuf_utils import (
     BLK_WIPE, CommandSignature, EXIT_SERVICES, FdTable, KernelSignature, LINUX_REBOOT_CMD, LINUX_REBOOT_MAGIC1, PathSignature,
     RENAME_SERVICES, UNLINK_SERVICES, any_match, arg, compile_all, descendants, exec_info, file_events, label, name,
-    new_path, ok, path_of, s32, to_int, u32,
+    new_path, ok, open_flags, open_writes, path_of, s32, to_int, u32,
 )
 
 _USER_DATA = re.compile(r"^(?:/home/|/root/|/srv/|/var/www/|/var/lib/(?:mysql|postgresql|docker)/|/opt/|/mnt/|/media/|/vmfs/)")
@@ -182,7 +182,7 @@ class DiskWipe(KernelSignature):
                 self.hit({"command": info["cmdline"], "process": label(process)})
         elif service in ("open", "openat", "openat2") and ok(call):
             path = path_of(call) or ""
-            if self._DISK.match(path) and (to_int(arg(call, "flags")) or 0) & 0o3:
+            if self._DISK.match(path) and open_writes(open_flags(call)):
                 self.hit({"device": path, "process": label(process)})
         elif service == "ioctl" and u32(arg(call, "request")) in BLK_WIPE:
             entry = self.fds.get(pid, arg(call, "fd")) or {}
