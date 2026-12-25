@@ -127,7 +127,7 @@ class RemovesWindowsDefenderContextMenu(Signature):
             r"HKEY_CLASSES_ROOT\\Directory\\shellex\\ContextMenuHandlers\\EPP$",
             r"HKEY_CLASSES_ROOT\\Drive\\shellex\\ContextMenuHandlers\\EPP$",
         )
-        pat = re.compile(r".*\\shellex\\contextmenuhandlers\\epp")
+        pat = re.compile(r"\\shellex\\contextmenuhandlers\\epp")
 
         for indicator in indicators:
             match = self.check_write_key(pattern=indicator, regex=True)
@@ -159,7 +159,7 @@ class DisablesWindowsDefenderLogging(Signature):
 
     def run(self):
         indicators = (r".*\\System\\CurrentControlSet\\Control\\WMI\\Autologger\\Defender(Api|Audit)Logger",)
-        pat = re.compile(r".*\\system\\currentcontrolset\\control\\wmi\\autologger\\defender(api|audit)logger")
+        pat = re.compile(r"\\system\\currentcontrolset\\control\\wmi\\autologger\\defender(api|audit)logger")
 
         for indicator in indicators:
             match = self.check_write_key(pattern=indicator, regex=True)

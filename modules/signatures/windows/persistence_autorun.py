@@ -97,7 +97,7 @@ class Autorun_scheduler(Signature):
                     self.data.append({"file": match})
                 self.found_autorun = True
 
-        taskpat = r".*schtasks(\.exe)?.*/CREATE.*/SC\s+.*"
+        taskpat = r"(?>.*?schtasks)(?>.*?/CREATE).*/SC\s"
         tasked = self.check_executed_command(pattern=taskpat, regex=True)
         if tasked:
             self.found_autorun = True

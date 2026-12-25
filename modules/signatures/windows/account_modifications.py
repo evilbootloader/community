@@ -30,7 +30,7 @@ class AddsAdminUser(Signature):
     ttps += ["T1136.001"]  # MITRE v7,8
 
     def run(self):
-        indicators = r".*net(\.exe)?.*localgroup\sadministrators.*/add"
+        indicators = r"(?>.*?net)(?>.*?localgroup\sadministrators).*/add"
 
         match = self.check_executed_command(pattern=indicators, regex=True)
         if match:

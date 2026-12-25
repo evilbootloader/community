@@ -35,7 +35,7 @@ class CookiesStealer(Signature):
             r".*\\Chromium\\User Data\\.*\\Cookies$",
             r".*\\Google\\Chrome\\User Data\\.*\\Cookies$",
             r".*\\Microsoft\\Windows\\INetCookies$",
-            r".*\\Packages\\.*\\AC\\.*\\MicrosoftEdge\\Cookies$",
+            r"(?>.*?\\Packages\\)(?>.*?\\AC\\).*\\MicrosoftEdge\\Cookies$",
             r".*\\UCBrowser\\User Data_i18n\\.*\\Cookies.9$",
             r".*\\Yandex\\YandexBrowser\\User Data\\.*\\Cookies$",
             r".*\\Apple Computer\\Safari\\Cookies\\Cookies.binarycookies$",
