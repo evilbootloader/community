@@ -19,10 +19,10 @@ class SshLateralMovement(CommandSignature):
     confidence = 70
     ttps = ["T1021", "T1021.004", "T1570"]
     commands = (r"ssh\s+.*-o\s*['\"]?(?:StrictHostKeyChecking=no|BatchMode=yes|UserKnownHostsFile=/dev/null)",
-                r"ssh\s+(?:-\S+\s+)*-i\s+\S+.*\s\S+@\S+\s+['\"]?(?:curl|wget|sh|bash|\(|echo)",
+                r"(?<!\S)(?!-)\S*ssh\s+(?:-\S+\s+)*?-i\s+\S.*\s(?=\S+@\S)\S++\s+['\"]?(?:curl|wget|sh|bash|\(|echo)",
                 r"sshpass\s+-[pfe]", r"(?:awk|grep|cut|cat)\s+.*known_hosts.*\|\s*.*ssh",
                 r"for\s+\w+\s+in\s+.*(?:known_hosts|\.bash_history|/etc/hosts).*ssh", r"ssh-copy-id\s",
-                r"scp\s+(?:-\S+\s+)*(?:/proc/self/exe|\$0|/tmp/\S+)\s+\S+@\S+:")
+                r"scp\s+(?:-\S+\s+)*(?:/proc/self/exe|\$0|/tmp/\S+)\s+\S[^\s@]*+@\S[^\s:]*+:")
 
 
 class KnownHostsAccess(PathSignature):

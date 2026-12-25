@@ -83,8 +83,9 @@ class KillsCompetingMiners(CommandSignature):
     confidence = 90
     categories = ["cryptomining"]
     ttps = ["T1489", "T1496", "T1562", "T1562.001"]
-    commands = (r"(?:pkill|killall|kill|rm|ps\s.*grep)\s+.*(?:kdevtmpfsi|kinsing|kworkerds|sysupdate|networkservice|sysguard|"
-                r"watchbog|ddgs|qW3xT|t00ls|xmrig|xmr-stak|minerd|cpuminer|kthreaddi|kthreaddk|solr\.sh|dbused|"
-                r"\.systemd-service\.sh|pastebin|zigw|bashirc|AliHids|crypto-pool|minexmr|stratum)",
+    _MINERS = (r"(?:kdevtmpfsi|kinsing|kworkerds|sysupdate|networkservice|sysguard|"
+               r"watchbog|ddgs|qW3xT|t00ls|xmrig|xmr-stak|minerd|cpuminer|kthreaddi|kthreaddk|solr\.sh|dbused|"
+               r"\.systemd-service\.sh|pastebin|zigw|bashirc|AliHids|crypto-pool|minexmr|stratum)")
+    commands = (r"(?:pkill|killall|kill|rm)\s+.*" + _MINERS, r"ps\s.*grep\s+.*" + _MINERS,
                 r"netstat\s+.*\|\s*grep\s+.*(?::3333|:4444|:5555|:7777|:14444|:14433|:45700)",
-                r"(?:crontab\s+-r|chattr\s+-[ia].*(?:/etc/cron|/var/spool/cron|ld\.so\.preload))")
+                r"crontab\s+-r", r"chattr\s+-[ia].*(?:/etc/cron|/var/spool/cron|ld\.so\.preload)")

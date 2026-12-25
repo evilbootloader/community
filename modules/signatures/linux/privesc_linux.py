@@ -94,8 +94,8 @@ class SudoExploitation(CommandSignature):
     confidence = 80
     categories = ["privilege_escalation", "exploit"]
     ttps = ["T1068", "T1548", "T1548.003"]
-    commands = (r"sudoedit\s+-s\s+.*\\\s*$", r"sudoedit\s+-s\s+['\"]?\\", r"sudo\s+(?:-\S+\s+)*-u\s*#-1",
-                r"sudo\s+(?:-\S+\s+)*-u\s*#4294967295", r"sudo\s+(?:-\S+\s+)*(?:-R|--chroot)\s+\S+")
+    commands = (r"sudoedit\s+-s\s+.*\\\s*$", r"sudoedit\s+-s\s+['\"]?\\", r"(?<!\S)(?!-)\S*sudo\s+(?:-\S+\s+)*-u\s*#-1",
+                r"(?<!\S)(?!-)\S*sudo\s+(?:-\S+\s+)*-u\s*#4294967295", r"(?<!\S)(?!-)\S*sudo\s+(?:-\S+\s+)*(?:-R|--chroot)\s+\S+")
 
 
 class DirtyPipe(KernelSignature):
@@ -258,7 +258,7 @@ class ContainerEscape(PathSignature):
     kinds = ("write",)
     paths = (r"/release_agent$", r"/notify_on_release$", r"^/proc/sysrq-trigger$", r"^/sys/kernel/uevent_helper$",
              r"^/proc/1/root/(?:etc|root|var/spool/cron|usr/bin|usr/sbin|bin|sbin)/")
-    commands = (r"nsenter\s+(?:-\S+\s+)*-t\s*1\b", r"docker\s+run\s+.*(?:--privileged|-v\s+/:/|--pid=host|--net=host)",
+    commands = (r"(?<!\S)(?!-)\S*nsenter\s+(?:-\S+\s+)*-t\s*1\b", r"docker\s+run\s+.*(?:--privileged|-v\s+/:/|--pid=host|--net=host)",
                 r"(?:ctr|crictl|nerdctl)\s+.*(?:--privileged|run)\b.*/:/", r"chroot\s+/(?:host|mnt|hostfs)\b",
                 r"mount\s+/dev/(?:sd|vd|nvme|xvd)\S*\s+/\S+", r"kubectl\s+.*(?:exec|run)\b.*--privileged")
 

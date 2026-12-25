@@ -114,7 +114,7 @@ class InhibitRecovery(CommandSignature):
     categories = ["ransomware", "wiper"]
     ttps = ["T1490"]
     commands = (r"(?:lvremove|lvchange\s+-an)\s+.*snap", r"btrfs\s+subvolume\s+delete", r"zfs\s+destroy", r"timeshift\s+--delete",
-                r"snapper\s+delete", r"rm\s+(?:-\S+\s+)*.*(?:/var/backups|/backup|\.bak\b|/snapshots?)",
+                r"snapper\s+delete", r"rm\s+.*(?:/var/backups|/backup|\.bak\b|/snapshots?)",
                 r"vim-cmd\s+vmsvc/snapshot\.removeall", r"rm\s+(?:-\S+\s+)*/boot\b", r"grub-editenv\s+.*unset")
 
 
@@ -127,8 +127,8 @@ class MassDeletion(KernelSignature):
     ttps = ["T1485"]
     filter_apinames = set(UNLINK_SERVICES) | {"do_execveat_common"}
     THRESHOLD = 100
-    _COMMANDS = compile_all((r"rm\s+(?:-\S+\s+)*-[a-zA-Z]*r[a-zA-Z]*f?\s+(?:--no-preserve-root\s+)?/(?:\s|\*|$)",
-                             r"rm\s+.*--no-preserve-root", r"(?:shred|wipe|srm)\s+(?:-\S+\s+)*.*(?:-r|/home|/etc|/var)"))
+    _COMMANDS = compile_all((r"(?<!\S)(?!-)\S*rm\s+(?:-\S+\s+)*-(?=[a-zA-Z]*r)[a-zA-Z]++\s+(?:--no-preserve-root\s+)?/(?:\s|\*|$)",
+                             r"rm\s+.*--no-preserve-root", r"(?:shred|wipe|srm)\s+.*(?:-r|/home|/etc|/var)"))
 
     def __init__(self, *args, **kwargs):
         KernelSignature.__init__(self, *args, **kwargs)
@@ -370,7 +370,7 @@ class ServiceStop(CommandSignature):
     categories = ["ransomware"]
     confidence = 60
     ttps = ["T1489"]
-    commands = (r"(?:systemctl|service|rc-service|/etc/init\.d/)\s*(?:\S+\s+)*(?:stop|disable|kill)\s+.*"
+    commands = (r"(?:systemctl|service|rc-service|/etc/init\.d/).*(?<!\S)(?:stop|disable|kill)\s+.*"
                 r"(?:mysql|mariadb|postgres|mongod|redis|elasticsearch|oracle|nginx|apache2|httpd|docker|containerd|"
                 r"libvirtd|vmware|xen|backup|bacula|veeam|rsync|samba|smbd|nfs)",
                 r"(?:pkill|killall)\s+.*(?:mysqld|postgres|mongod|redis-server|java|qemu|vmx)")

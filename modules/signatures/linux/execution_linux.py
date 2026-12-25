@@ -27,10 +27,11 @@ class SuspiciousShellCommand(CommandSignature):
     commands = (
         r"(?:curl|wget|fetch|lwp-download|busybox\s+wget)\s.*\|\s*(?:sudo\s+)?(?:ba|da|z|k)?sh\b",
         r"(?:curl|wget)\s.*\|\s*(?:python[23]?|perl|ruby|php|node)\b",
-        r"(?:base64\s+(?:-d|--decode|-D)|xxd\s+-r|openssl\s+(?:enc\s+)?-d\b.*-base64|uudecode|rev\s*\|\s*base64)\s*.*\|\s*(?:ba|da|z)?sh\b",
+        r"(?:base64\s+(?:-d|--decode|-D)|xxd\s+-r|uudecode|rev\s*\|\s*base64)\s*.*\|\s*(?:ba|da|z)?sh\b",
+        r"openssl\s+(?:enc\s+)?-d\b.*-base64.*\|\s*(?:ba|da|z)?sh\b",
         r"echo\s+[A-Za-z0-9+/=]{40,}\s*\|\s*base64\s+-d",
         r"/dev/(?:tcp|udp)/[^/\s]+/\d+",
-        r"(?:nc|ncat|netcat|busybox\s+nc)\s+.*-(?:e|c)\s*\S*(?:sh|bash)\b",
+        r"(?:nc|ncat|netcat|busybox\s+nc)\s+.*(?:(?<!\S)(?>\S*?-[ec])|-[ec](?=\s))\s*\S*(?:sh|bash)\b",
         r"mkfifo\s+\S+.*(?:nc|ncat|netcat|openssl)\b", r"mknod\s+\S+\s+p\b.*(?:nc|ncat|netcat)\b",
         r"socat\s+.*exec:.*(?:sh|bash)", r"socat\s+.*(?:tcp|udp|openssl)(?:4|6)?(?:-connect)?:.*(?:sh|bash|pty)",
         r"openssl\s+s_client\s+.*-connect.*\|\s*(?:ba)?sh", r"telnet\s+\S+\s+\d+\s*\|\s*(?:ba)?sh",
@@ -50,9 +51,9 @@ class PayloadDownload(CommandSignature):
     severity = 2
     categories = ["command", "network"]
     ttps = ["T1105"]
-    commands = (r"(?:^|[/\s])wget\s+(?:\S+\s+)*(?:https?|ftp)://", r"(?:^|[/\s])curl\s+(?:\S+\s+)*(?:-[a-zA-Z]*[oO]\b|--output|--remote-name)",
+    commands = (r"\A(?>[\s\S]*?(?:^|[/\s])wget\s)\s*(?:\S+\s+)*(?:https?|ftp)://", r"\A(?>[\s\S]*?(?:^|[/\s])curl\s)\s*(?:\S+\s+)*(?:-[a-zA-Z]*[oO]\b|--output|--remote-name)",
                 r"(?:^|[/\s])tftp\s+.*-g\b", r"(?:^|[/\s])tftp\s+-[a-z]*\s*-r\b", r"(?:^|[/\s])ftpget\s", r"(?:^|[/\s])busybox\s+(?:wget|tftp|ftpget)\s",
-                r"(?:^|[/\s])(?:axel|aria2c|lwp-download|lynx\s+-source|links\s+-source)\s", r"(?:^|[/\s])scp\s+\S+@\S+:\S+\s",
+                r"(?:^|[/\s])(?:axel|aria2c|lwp-download|lynx\s+-source|links\s+-source)\s", r"(?:^|[/\s])scp\s+\S[^\s@]*+@\S[^\s:]*+:\S+\s",
                 r"python[23]?\s+-c\s+.*(?:urlretrieve|urlopen|requests\.get)", r"(?:^|[/\s])certutil\s+-urlcache")
 
 
@@ -308,7 +309,7 @@ class PtyShell(KernelSignature):
     categories = ["command"]
     ttps = ["T1059", "T1059.004"]
     filter_apinames = FdTable.APIS | {"do_execveat_common"}
-    _COMMANDS = compile_all((r"python[23]?\s+-c\s+.*pty\.spawn", r"script\s+(?:-\S+\s+)*-c\s+\S*sh\b.*/dev/null",
+    _COMMANDS = compile_all((r"python[23]?\s+-c\s+.*pty\.spawn", r"(?<!\S)(?!-)\S*script\s+(?:-\S+\s+)*?-c\s+\S*?sh\b.*/dev/null",
                              r"script\s+-qc\s+\S*sh"))
 
     def __init__(self, *args, **kwargs):
@@ -376,7 +377,7 @@ class LolbinProxyExecution(CommandSignature):
     categories = ["execution", "stealth"]
     ttps = ["T1218", "T1059"]
     commands = (r"find\s+.*-exec\s+\S*(?:ba|da)?sh\b", r"awk\s+['\"]?BEGIN\s*\{\s*system\(", r"vim?\s+.*-c\s+['\"]?:?!\S*sh",
-                r"(?:less|more|man)\s+.*!\S*sh", r"env\s+(?:-\S+\s+)*/bin/(?:ba|da)?sh\b", r"sed\s+-n\s+['\"]1e\s",
+                r"(?:less|more|man)\s+.*(?<!\S)(?>\S*?!)\S*sh", r"env\s+(?:-\S+\s+)*/bin/(?:ba|da)?sh\b", r"sed\s+-n\s+['\"]1e\s",
                 r"tar\s+.*--checkpoint-action=exec", r"zip\s+.*-TT?\s+['\"]?\S*sh", r"rsync\s+.*-e\s+['\"]?\S*sh\s+-c",
                 r"ssh\s+.*-o\s*['\"]?(?:ProxyCommand|LocalCommand|PermitLocalCommand)=", r"git\s+.*-c\s+core\.(?:pager|sshCommand)=",
                 r"xargs\s+(?:-\S+\s+)*\S*sh\s+-c", r"split\s+.*--filter=", r"tcpdump\s+.*-z\s+\S+", r"crash\s+-h\b",

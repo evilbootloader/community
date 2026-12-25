@@ -329,7 +329,7 @@ class Timestomp(KernelSignature):
     categories = ["stealth"]
     ttps = ["T1070", "T1070.006"]
     filter_apinames = set(UTIME_SERVICES) | {"do_execveat_common", "kernel_clone"}
-    _COMMANDS = compile_all((r"(?:^|[/\s])touch\s+(?:\S+\s+)*(?:-[acm]*[rdt]\b|--reference|--date|-[acm]*\s*-d)",))
+    _COMMANDS = compile_all((r"\A(?>[\s\S]*?(?:^|[/\s])touch\s)\s*(?:\S+\s+)*(?:-[acm]*[rdt]\b|--reference|--date|-[acm]*\s*-d)",))
     # Programs that set times to preserve them: copies, archives, package
     # managers, browsers unpacking add-ons.
     _PRESERVERS = frozenset(("cp", "mv", "install", "rsync", "tar", "bsdtar", "unzip", "7z", "7za", "cpio", "gzip",
@@ -369,7 +369,7 @@ class LogTampering(PathSignature):
     kinds = ("truncate", "delete", "write")
     paths = (r"^/var/log/", r"^/var/adm/", r"^/(?:var/)?run/utmp$")
     commands = (r"journalctl\s+.*--(?:vacuum-(?:size|time|files)|rotate)", r"(?:shred|wipe|srm)\s+.*/var/log/",
-                r"(?:rm|unlink)\s+(?:-\S+\s+)*.*/var/log/", r"logrotate\s+-f", r"utmpdump\s+-r",
+                r"(?:rm|unlink)\s+.*/var/log/", r"logrotate\s+-f", r"utmpdump\s+-r",
                 r"(?:auditctl\s+-D|service\s+rsyslog\s+stop|systemctl\s+stop\s+(?:rsyslog|systemd-journald|syslog))")
     _LOGIN_RECORDS = compile_all((r"^/var/(?:log|run)/(?:wtmp|btmp|lastlog|faillog|utmp)$", r"^/run/utmp$"))
 
@@ -596,11 +596,11 @@ class DisableSecurityTools(PathSignature):
              r"^/var/ossec/", r"^/etc/(?:falco|osquery|ossec|wazuh)/")
     commands = (r"setenforce\s+(?:0|permissive)", r"(?:aa-teardown|aa-disable|aa-complain)\b", r"apparmor_parser\s+-R",
                 r"auditctl\s+(?:-e\s*0|-D)",
-                r"(?:systemctl|service|rc-service|/etc/init\.d/)\s*(?:\S+\s+)*(?:stop|disable|mask|kill)\s+.*"
+                r"(?:systemctl|service|rc-service|/etc/init\.d/).*(?<!\S)(?:stop|disable|mask|kill)\s+.*"
                 r"(?:apparmor|auditd|selinux|falco|osquery|wazuh|ossec|falcon|crowdstrike|cbagent|sentinel|mdatp|"
                 r"sophos|eset|kesl|klnagent|ds_agent|bdsec|clamav|clamd|rkhunter|aide|tripwire|sysdig|tracee|"
                 r"elastic-agent|auditbeat|filebeat|splunk|qualys|nessus|ir_agent|cybereason|taniumclient)",
-                r"(?:pkill|killall)\s+(?:-\S+\s+)*.*(?:falcon|osquery|wazuh|auditd|sentinel|mdatp|clamd|sysdig)",
+                r"(?:pkill|killall)\s+.*(?:falcon|osquery|wazuh|auditd|sentinel|mdatp|clamd|sysdig)",
                 r"(?:apt(?:-get)?|yum|dnf|rpm|dpkg)\s+.*(?:remove|purge|erase|-e|-r)\s+.*"
                 r"(?:apparmor|auditd|falco|osquery|wazuh|ossec|falcon|clamav|rkhunter|aide)")
 
@@ -620,7 +620,7 @@ class CloudAgentRemoval(PathSignature):
     paths = (r"^/usr/local/(?:aegis|qcloud|cloudmonitor|share/aliyun-assist|yunjing|hostguard|uniagent|bcm-agent)/",
              r"^/etc/init\.d/(?:aegis|agentwatch|aliyun-service|cloudmonitor|qcloud|YDService|hostguard)",
              r"^/usr/sbin/aliyun-service$", r"^/etc/systemd/system/(?:aliyun|aegis|cloudmonitor|tat_agent|YDService)")
-    commands = (r"(?:uninstall|quartz_uninstall|aegis_uninstall)\S*\.sh", r"/usr/local/aegis/", r"/usr/local/qcloud/",
+    commands = (r"(?<!\S)(?>\S*?uninstall)\S*\.sh", r"/usr/local/aegis/", r"/usr/local/qcloud/",
                 r"(?:pkill|killall|kill)\s+.*(?:aegis|AliYunDun|aliyun|YunJing|YDService|barad_agent|sgagent|"
                 r"hostguard|cloudmonitor|CmsGoAgent|bcm-agent|tat_agent)",
                 r"(?:systemctl|service)\s+(?:stop|disable)\s+(?:aegis|aliyun|cloudmonitor|tat_agent|YDService)")
@@ -882,8 +882,8 @@ class ProcessHidingBindMount(KernelSignature):
     ttps = ["T1564", "T1564.013"]
     filter_apinames = {"mount", "do_execveat_common"}
     _TARGET = compile_all((r"^/proc/\d+/?$",))
-    _COMMANDS = compile_all((r"mount\s+(?:.*\s)?(?:--bind|-o\s*\S*bind|--rbind)\s+\S+\s+/proc/\d+",
-                             r"mount\s+.*-o\s*\S*hidepid=", r"mount\s+.*remount.*hidepid"))
+    _COMMANDS = compile_all((r"mount\s+.*(?<!\S)(?:--bind|-o\s*\S*bind|--rbind)\s+\S+\s+/proc/\d+",
+                             r"mount\s+.*(?:(?<!\S)(?>\S*?-o)|-o(?=\s))\s*\S*hidepid=", r"mount\s+.*remount.*hidepid"))
 
     def on_call(self, call, process):
         info = exec_info(call)

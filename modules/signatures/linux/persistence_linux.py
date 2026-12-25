@@ -134,7 +134,7 @@ class SshdConfigModification(_Persistence):
     paths = (r"^/etc/ssh/sshd_config(?:\.d/.*)?$", r"^/etc/ssh/ssh_config(?:\.d/.*)?$", r"^/etc/ssh/sshrc$",
              HOME + r"/\.ssh/(?:rc|config|environment)$", r"^/etc/ssh/ssh_host_[^/]+$",
              r"^/etc/default/(?:ssh|sshd|dropbear)$", r"^/etc/dropbear/")
-    commands = (r"sed\s+.*-i\S*\s+.*(?:PermitRootLogin|PasswordAuthentication|AuthorizedKeys|PubkeyAuthentication)",)
+    commands = (r"sed\s+.*(?<!\S)(?>\S*?-i)\S*\s+.*(?:PermitRootLogin|PasswordAuthentication|AuthorizedKeys|PubkeyAuthentication)",)
 
 
 class SystemBinaryModification(_Persistence):

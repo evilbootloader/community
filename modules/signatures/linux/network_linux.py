@@ -620,7 +620,7 @@ class TunnelingTools(CommandSignature):
     ttps = ["T1572", "T1090"]
     commands = (r"(?:^|[/\s])(?:ngrok|frpc|frps|chisel|gost|iox|npc|ligolo(?:-ng)?|rathole|bore|gs-netcat|gsocket|"
                 r"stunnel|ssf|revsocks|pwnat|dnscat2?|iodine|hans|ptunnel)\b",
-                r"cloudflared\s+(?:tunnel|access)", r"ssh\s+.*-[a-zA-Z]*[RD]\s*\d+.*-N|ssh\s+.*-N.*-[a-zA-Z]*[RD]\s*\d+",
+                r"cloudflared\s+(?:tunnel|access)", r"ssh\s+.*-[a-zA-Z]*[RD]\s*\d+.*-N", r"ssh\s+.*-N.*-[a-zA-Z]*[RD]\s*\d+",
                 r"socat\s+.*TCP(?:4|6)?-LISTEN:\d+.*TCP(?:4|6)?:", r"(?:^|[/\s])proxychains\d?\b")
 
 
@@ -756,8 +756,8 @@ class ExfiltrationCommands(CommandSignature):
     ttps = ["T1048", "T1567", "T1041"]
     commands = (r"curl\s+.*(?:-T\s|--upload-file|-F\s+['\"]?\w+=@|--form\s+['\"]?\w+=@|--data-binary\s+@|-d\s+@)",
                 r"wget\s+.*--post-(?:file|data)", r"(?:nc|ncat|netcat)\s+.*<\s*\S+", r"\|\s*(?:nc|ncat|netcat)\s+\S+\s+\d+",
-                r"rclone\s+(?:copy|sync|move)\s+\S+\s+\S+:", r"scp\s+(?:-\S+\s+)*(?:/|~|\.)\S*\s+\S+@\S+:",
-                r"rsync\s+.*\s\S+@\S+:", r"(?:smbclient|ftp|lftp|sftp)\s+.*(?:put|mput)\b", r"ssh\s+\S+\s+['\"]?cat\s*>\s*")
+                r"rclone\s+(?:copy|sync|move)\s+\S+\s+\S+:", r"scp\s+(?:-\S+\s+)*(?:/|~|\.)\S*\s+\S[^\s@]*+@\S[^\s:]*+:",
+                r"rsync\s+.*\s\S[^\s@]*+@\S[^\s:]*+:", r"(?:smbclient|ftp|lftp|sftp)\s+.*(?:put|mput)\b", r"ssh\s+\S+\s+['\"]?cat\s*>\s*")
 
 
 class ArchiveCollection(CommandSignature):
@@ -768,4 +768,4 @@ class ArchiveCollection(CommandSignature):
     ttps = ["T1560", "T1560.001", "T1005"]
     commands = (r"(?:tar|zip|7z|7za|rar|gzip)\s+.*(?:\.ssh|\.aws|\.kube|\.gnupg|\.mozilla|\.config/google-chrome|/etc/shadow|"
                 r"\.bash_history|wallet|keyrings|/home\b|/root\b)",
-                r"tar\s+.*c\S*f\s+-\s+.*\|\s*(?:nc|curl|ssh|openssl)")
+                r"tar\s+.*(?<!\S)(?>\S*?c)\S*(?<=f)\s+-\s+.*\|\s*(?:nc|curl|ssh|openssl)")

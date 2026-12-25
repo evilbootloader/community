@@ -315,7 +315,7 @@ class AuthProcessTracing(KernelSignature):
     filter_apinames = {"ptrace", "__x64_sys_ptrace", "do_execveat_common"}
     _TARGETS = compile_all((r"(?:^|/)(?:sshd|sudo|su|passwd|login|gnome-keyring-daemon|ssh-agent|gdm[\w-]*|lightdm|"
                             r"polkit-agent-helper-1|unix_chkpwd|kwalletd\d*)$",))
-    _COMMANDS = compile_all((r"(?:strace|ltrace|gdb)\s+.*-p\s+(?:\$\(|`)?\s*(?:pidof|pgrep)\s+(?:-\S+\s+)*(?:sshd|sudo|su|passwd)",
+    _COMMANDS = compile_all((r"(?:strace|ltrace|gdb)\s+.*-p\s+(?:(?:\$\(|`)\s*)?(?:pidof|pgrep)\s+(?:-\S+\s+)*(?:sshd|sudo|su|passwd)",
                              r"strace\s+.*-e\s+(?:trace=)?(?:read|write).*-p", r"(?:3snake|mimipenguin|sshspy)\b"))
 
     def on_call(self, call, process):

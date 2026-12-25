@@ -303,6 +303,78 @@ def written_paths(call):
     return [(p, how) for p, how in out if p]
 
 
+_REGEX_TOKEN = re.compile(r"\\.|\[\^?\]?(?:\\.|[^\]\\])*\]|\(\?(?:[:=!]|<[=!])|.", re.S)
+_NEXT_LINE = re.compile(r"\s*[^\n]*")
+
+
+def _line_end(text, at):
+    end = text.find("\n", at)
+    return len(text) if end < 0 else end
+
+
+class InOrder:
+    """`A.*B.*C`, looked for in a time that grows with the text.
+
+    `re` tries every A with every B, and each blank of `A\\s+.*` again: one
+    exec with 128 KB of `socat exec:socat exec:...` would have taken it
+    hours, and the job its report. All that is asked is whether the parts
+    follow each other in one line, and for that the first B after the first A
+    is as good as any other: a line is gone through once for each part."""
+
+    def __init__(self, pattern, parts, flags):
+        self.pattern = pattern
+        self.first, *self.rest = [re.compile(p, flags) for p in parts]
+
+    def search(self, text):
+        done = -1       # the end of the last line gone through
+        for first in self.first.finditer(text):
+            at = first.end()
+            if at <= done:
+                continue
+            done = end = _line_end(text, at)
+            for part in self.rest:
+                # A part begins in the line; a blank in it may be the line's end (`curl x |\n sh`)
+                found = part.search(text, at, _NEXT_LINE.match(text, end).end())
+                if found is None or found.start() > end:
+                    break
+                at = found.end()
+                if at > end:
+                    end = _line_end(text, at)
+            else:
+                return first
+        return None
+
+
+def in_order(pattern, flags=0):
+    """`pattern` compiled: as InOrder where it is parts with `.*` between
+    them, and in no part but the last a group is repeated or holds a `.*`, so
+    that the first place a part is found at is the one that ends first."""
+    parts, depth, before = [[]], 0, ""
+    tokens = _REGEX_TOKEN.findall(pattern)
+    for i, token in enumerate(tokens):
+        depth += token.startswith("(") - (token == ")")
+        if token in ("|", "$") and not depth:
+            return re.compile(pattern, flags)
+        if token == "." and not depth and tokens[i + 1:i + 2] == ["*"] and tokens[i + 2:i + 3] not in (["?"], ["+"]):
+            parts.append([])
+        elif not (token == "*" and before == "." and not parts[-1] and len(parts) > 1):
+            parts[-1].append(token)
+        before = token
+    for i, part in enumerate(parts[:-1]):
+        if not part or any(t in ("*", "+", "{") and b in (")", ".") and after != "?"
+                           for b, t, after in zip(part, part[1:], [*part[2:], ""])):
+            return re.compile(pattern, flags)
+        blank = part[-2:-1] == ["\\s"] and part[-1] in ("+", "*")
+        if part[-1] in ("+", "*") and part[-2].startswith("\\"):
+            # `.*` takes the rest of a repetition too
+            part[-2:] = part[-2:-1] if part[-1] == "+" else []
+        if blank and i == 0:
+            part.append(r"(?:\s*\n)?+")     # the blanks reach into the next line: `python3 -c \nimport socket`
+    if len(parts) == 1:
+        return re.compile(pattern, flags)
+    return InOrder(pattern, ["".join(p) for p in parts], flags)
+
+
 def any_match(patterns, text):
     """The first pattern of a compiled list that matches `text`."""
     if not text:
@@ -314,7 +386,7 @@ def any_match(patterns, text):
 
 
 def compile_all(patterns, flags=0):
-    return [re.compile(p, flags) for p in patterns]
+    return [in_order(p, flags) for p in patterns]
 
 
 HOME = r"(?:/root|/home/[^/]+)"
