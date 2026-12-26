@@ -15,6 +15,14 @@
 
 from lib.cuckoo.common.abstracts import Signature
 
+# Programs, what a program loads as code, and what an interpreter of Windows (or
+# Java, Python) runs by its name
+RUNNABLE = (
+    ".exe", ".com", ".scr", ".pif", ".dll", ".ocx", ".cpl", ".sys", ".drv", ".xll",
+    ".bat", ".cmd", ".ps1", ".psm1", ".vbs", ".vbe", ".js", ".jse", ".wsf", ".wsh", ".sct", ".wsc", ".hta", ".chm",
+    ".msi", ".msp", ".msc", ".inf", ".lnk", ".jar", ".py", ".pyw",
+)
+
 
 class DeletesExecutedFiles(Signature):
     name = "deletes_executed_files"
@@ -28,12 +36,24 @@ class DeletesExecutedFiles(Signature):
     mbcs = ["F0007"]
     evented = True
 
+    @staticmethod
+    def _program(cmdline, path):
+        """Whether `path` is what `cmdline` starts, quoted or not."""
+        start = cmdline.lstrip(' "')
+        return start.startswith(path) and start[len(path) : len(path) + 1] in ("", '"', " ", "\t")
+
     def run(self):
         cmdlines = self.results.get("behavior", {}).get("summary", {}).get("executed_commands", [])
+        # A command names what it reads and writes as well (`tar -xf a.tar`), and
+        # a script that clears that away executed none of it. So the file has to
+        # be of a kind that runs, or to be the program of a command, under any
+        # name. Not seen: code under another extension that something else
+        # loads (`rundll32 x.dat,Entry`).
 
         if cmdlines:
             for deletedfile in self.results.get("behavior", {}).get("summary", {}).get("delete_files", []):
-                if any(deletedfile in cmdline for cmdline in cmdlines):
+                runs = deletedfile.lower().endswith(RUNNABLE)
+                if any(deletedfile in cmdline if runs else self._program(cmdline, deletedfile) for cmdline in cmdlines):
                     self.data.append({"file": deletedfile})
 
         if len(self.data) > 0:
