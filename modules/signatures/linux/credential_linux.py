@@ -1,11 +1,12 @@
 # Linux credential access and collection, from the kernel's side of
 # DRAKVUF's trace: the credential stores a process opened to read (a
 # failed open of one is an attempt, and counts), the sockets of agents it
-# connected to, and the memory of other processes it read.
+# connected to, and the memory of other processes it read (a refused read of
+# that is none).
 
 from modules.signatures.drakvuf_utils import (
-    HOME, FdTable, KernelSignature, PathSignature, arg, compile_all, any_match, endpoint, exec_info, label,
-    name, ok, path_of, plugin, to_int,
+    HOME, FdTable, KernelSignature, PathSignature, PtraceCalls, arg, compile_all, any_match, endpoint, exec_info, label,
+    memory_of, name, ok, open_flags, path_of, plugin, ret, to_int, O_PATH,
 )
 
 
@@ -191,7 +192,15 @@ class ShellHistoryAccess(_CredentialRead):
 class ProcessMemoryRead(KernelSignature):
     """Another process's memory read through /proc/<pid>/mem,
     process_vm_readv or PTRACE_PEEKDATA: how mimipenguin and its likes take
-    passwords from gnome-keyring, sshd or a browser."""
+    passwords from gnome-keyring, sshd or a browser.
+
+    Unlike a credential store's, a refused open of that file is not one
+    (since 2026-12-27): the kernel refuses it to every process that may not
+    trace the target, which is what a program walking /proc as an ordinary
+    user gets for each process of another's, and a severity-3 "credential
+    dumping" on it scored a job that read nothing as malicious (seen on a
+    clone). The same for process_vm_readv that read nothing and for a ptrace
+    read the kernel refused (PtraceCalls)."""
 
     name = "linux_process_memory_read"
     description = "Reads another process's memory (credential dumping)"
@@ -199,26 +208,40 @@ class ProcessMemoryRead(KernelSignature):
     categories = ["credential_access", "infostealer"]
     confidence = 80
     ttps = ["T1003", "T1003.007"]
-    filter_apinames = FdTable.APIS | {"process_vm_readv", "ptrace", "__x64_sys_ptrace"}
+    filter_apinames = FdTable.APIS | {"process_vm_readv", "ptrace", "__x64_sys_ptrace", "__ia32_sys_ptrace",
+                                      "__ia32_compat_sys_ptrace"}
+
+    def __init__(self, *args, **kwargs):
+        KernelSignature.__init__(self, *args, **kwargs)
+        self._ptrace = PtraceCalls(("PTRACE_PEEKTEXT", "PTRACE_PEEKDATA"))
+
+    def _peeked(self, calls):
+        for request, target, process, own in calls:
+            if target not in (None, process.get("process_id")):
+                self.hit({"ptrace": request, "target": target, "process": label(process)}, own)
 
     def on_call(self, call, process):
         pid = process.get("process_id")
         service = name(call)
         if service in ("open", "openat", "openat2"):
+            # A thread's memory file too (/proc/<pid>/task/<tid>/mem): the same
+            # memory, which until the review of 2026-12-27 was read unseen
             path = path_of(call) or ""
-            parts = path.split("/")
-            if len(parts) == 4 and parts[1] == "proc" and parts[2].isdigit() and int(parts[2]) != pid and parts[3] == "mem":
+            target = memory_of(path)
+            # (not with O_PATH: such a descriptor reads nothing)
+            if ok(call) and target is not None and target != pid and not (open_flags(call) or 0) & O_PATH:
                 self.hit({"file": path, "process": label(process)})
         elif service == "process_vm_readv":
-            target = to_int(arg(call, "pid"))
-            if target not in (None, pid):
+            target, read = to_int(arg(call, "pid")), ret(call)
+            if ok(call) and (read is None or read > 0) and target not in (None, pid):
                 self.hit({"process_vm_readv": target, "process": label(process)})
         else:
-            request = str(arg(call, "request", "Type") or "")
-            target = to_int(arg(call, "pid", "TargetPID"))
-            if request in ("PTRACE_PEEKDATA", "PTRACE_PEEKTEXT") and target not in (None, pid):
-                self.hit({"ptrace": request, "target": target, "process": label(process)})
+            self._peeked(self._ptrace.feed(call, process))
         return None
+
+    def on_complete(self):
+        self._peeked(self._ptrace.rest())
+        return KernelSignature.on_complete(self)
 
 
 class ProcessEnvironRead(PathSignature):

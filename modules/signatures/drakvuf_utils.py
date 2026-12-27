@@ -18,6 +18,7 @@ import bisect
 import ipaddress
 import posixpath
 import re
+from datetime import datetime, timezone
 
 from lib.cuckoo.common.abstracts import Signature
 
@@ -579,6 +580,15 @@ def processes(results):
     return results.get("behavior", {}).get("processes") or []
 
 
+def call_time(call):
+    """When a call was made, as the processes' `started_ts` and `exited_ts`
+    are; None where it does not say. (To the millisecond, cut off.)"""
+    try:
+        return datetime.strptime(call["timestamp"], "%Y-%m-%d %H:%M:%S,%f").replace(tzinfo=timezone.utc).timestamp()
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
 def process_map(results):
     return {p.get("process_id"): p for p in processes(results)}
 
@@ -595,6 +605,19 @@ def descendants(results, pid):
                 out.add(child)
                 todo.append(child)
     return out
+
+
+# /proc/<pid>/mem, and a thread's under it: the same memory
+_PROCESS_MEMORY = re.compile(r"/proc/([0-9]{1,10})/(?:task/[0-9]{1,10}/)?mem")
+# A descriptor opened with O_PATH allows no read and no write, whatever else its flags say
+O_PATH = 0o10000000
+
+
+def memory_of(path):
+    """The number of the process whose memory file `path` is; None for any
+    other path."""
+    found = _PROCESS_MEMORY.fullmatch(path) if isinstance(path, str) else None
+    return int(found.group(1)) if found else None
 
 
 # --- network ------------------------------------------------------------------
@@ -1208,9 +1231,9 @@ class KernelSignature(DrakvufSignature):
         """The Programs table, fed with `call` (after the FdTable)."""
         programs = self.fds.programs
         if programs.last is None:
-            # Processes the sample made go on at an address of its own
+            # Processes the sample made go on at an address of its own, or wrote the code of
             programs.taken.update(f.get("target_pid") for f in ((self.results or {}).get("trace_split") or {}).get("followed", ())
-                                  if str(f.get("how")).startswith("ptrace"))
+                                  if str(f.get("how")).startswith(("ptrace", "process_vm_writev", "/proc/")))
         programs.feed(call, process)
         return programs
 
@@ -1218,6 +1241,49 @@ class KernelSignature(DrakvufSignature):
 def label(process):
     """`name (pid)` of a behaviour process."""
     return "{} ({})".format(process.get("process_name"), process.get("process_id"))
+
+
+# ptrace requests by the number the syscalls plugin's record has (`request`)
+PTRACE_REQUESTS = {"PTRACE_PEEKTEXT": 1, "PTRACE_PEEKDATA": 2, "PTRACE_POKETEXT": 4, "PTRACE_POKEDATA": 5,
+                   "PTRACE_POKEUSER": 6, "PTRACE_SETREGS": 13, "PTRACE_SETREGSET": 0x4205}
+
+
+class PtraceCalls:
+    """The ptrace calls of some requests that were made, and not refused.
+
+    ptracemon's record of a call names the request and the target, and is of
+    the call being made: without an attach before it the kernel answers
+    ESRCH, and EPERM to a process that may not trace the target. The
+    syscalls plugin's record of the same call has what it returned and comes
+    after it in the log, placed at its return. So the first waits for the
+    second. A call the syscalls plugin has no record of counts as made, at
+    the thread's next one or at the end (`rest`)."""
+
+    def __init__(self, requests):
+        self.requests = {request: PTRACE_REQUESTS[request] for request in requests}
+        self._waiting = {}      # (pid, thread) -> (request, its number, target, process)
+
+    def feed(self, call, process):
+        """[(request, target, process, whether `call` is that call's own
+        record)] of the calls `call` settles: the target is a process's
+        number, or a thread's where ptracemon named no process."""
+        thread = (process.get("process_id"), call.get("thread_id"))
+        waiting = self._waiting.get(thread)
+        if plugin(call) != "ptracemon":
+            if waiting is None or to_int(arg(call, "request")) != waiting[1]:
+                return []
+            del self._waiting[thread]
+            return [(waiting[0], waiting[2], waiting[3], True)] if ok(call) else []
+        made = self.rest(thread)
+        request = str(arg(call, "Type") or "")
+        if request in self.requests:
+            self._waiting[thread] = (request, self.requests[request], to_int(arg(call, "TargetPID", "TargetTID")), process)
+        return made
+
+    def rest(self, thread=None):
+        """The calls still waiting, of `thread` or of all: as made."""
+        threads = [thread] if thread is not None else list(self._waiting)
+        return [(w[0], w[2], w[3], False) for w in (self._waiting.pop(t, None) for t in threads) if w is not None]
 
 
 # --- file events --------------------------------------------------------------
