@@ -36,7 +36,7 @@ class UPXCompressed(Signature):
             pe = self.results["target"]["file"].get("pe", [])
             if pe:
                 for section in pe["sections"]:
-                    if section["name"].lower().startswith(".upx"):
+                    if section["name"].lower().startswith(("upx", ".upx")):  # UPX itself writes UPX0, UPX1
                         self.data.append({"section": section})
                         ret = True
 

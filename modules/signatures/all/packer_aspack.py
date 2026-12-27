@@ -36,7 +36,7 @@ class ASPackPacked(Signature):
             pe = self.results["target"]["file"].get("pe", [])
             if pe:
                 for section in pe["sections"]:
-                    if section["name"].lower().startswith("aspack"):
+                    if section["name"].lower().startswith(("aspack", ".aspack")):  # ASPack writes .aspack
                         self.data.append({"section": section})
                         ret = True
 
