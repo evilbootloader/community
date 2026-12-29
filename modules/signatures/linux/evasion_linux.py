@@ -919,8 +919,8 @@ class TtyInjection(KernelSignature):
 class IoUringUsage(KernelSignature):
     """io_uring performs file and network I/O without a system call per
     operation, out of sight of syscall tracing ("Curing", 2025).
-    DRAKVUF's x64 syscall table stops at statx (332), so this needs it to
-    trace io_uring_setup (425) and io_uring_enter (426)."""
+    A trace of an engine from before 2026-12-29 has these calls of 32-bit
+    programs only: its x86-64 table stopped at statx (332)."""
 
     name = "linux_io_uring_usage"
     description = "Uses io_uring, which performs I/O without system calls a monitor would see"
