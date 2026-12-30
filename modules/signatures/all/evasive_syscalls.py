@@ -45,7 +45,9 @@ class _SyscallOrigin:
         if self.get_argument(call, "Technique") not in self.techniques:
             return None
         service = self.get_argument(call, "Service")
-        key = (process.get("process_id"), service, self.get_argument(call, "Module"))
+        # A PID can have been several processes
+        who = process.get("seqid")
+        key = (process.get("process_id") if who is None else ("seqid", who), service, self.get_argument(call, "Module"))
         if key in self.seen:
             return None
         self.seen[key] = "{} ({}): {}: {}".format(

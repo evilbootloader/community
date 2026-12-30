@@ -2,6 +2,7 @@
 # followed for that reason (trace_split.followed), named.
 
 from lib.cuckoo.common.abstracts import Signature
+from modules.signatures.drakvuf_utils import with_rest
 
 
 class LibraryLoadedByOtherProcess(Signature):
@@ -41,11 +42,14 @@ class LibraryLoadedByOtherProcess(Signature):
 
     def run(self):
         results = self.results or {}
-        names = {}
+        # The writer by its `seqid`: a PID can have been several processes,
+        # and then the number alone names none of them
+        names, by_pid = {}, {}
         for process in (results.get("behavior") or {}).get("processes") or ():
             if isinstance(process, dict) and isinstance(process.get("process_id"), int):
-                names[process["process_id"]] = process.get("process_name")
-        seen = set()
+                names[process.get("seqid")] = process.get("process_name")
+                by_pid.setdefault(process["process_id"], []).append(process.get("process_name"))
+        self.seen = seen = set()
         for entry in (results.get("trace_split") or {}).get("followed") or ():
             library = entry.get("library") if isinstance(entry, dict) else None
             if not isinstance(library, str) or not library:
@@ -55,11 +59,16 @@ class LibraryLoadedByOtherProcess(Signature):
             if key in seen:
                 continue
             seen.add(key)
+            name = names.get(entry["seqid"]) if entry.get("seqid") is not None else None
+            if name is None and isinstance(pid, int) and len(by_pid.get(pid, ())) == 1:
+                [name] = by_pid[pid]
             if len(self.data) < self.MAX_DATA:
                 self.data.append({
                     "library": library[:self.MAX_TEXT],
                     "loaded_by": "{} ({})".format(str(entry.get("loaded_by"))[:self.MAX_TEXT], str(target)[:20]),
-                    "process": "{} ({})".format(str(names.get(pid) if isinstance(pid, int) else None)[:self.MAX_TEXT],
-                                                str(pid)[:20]),
+                    "process": "{} ({})".format(str(name)[:self.MAX_TEXT], str(pid)[:20]),
                 })
         return bool(seen)
+
+    def as_result(self):
+        return with_rest(Signature.as_result(self), len(self.seen) - self.MAX_DATA)
