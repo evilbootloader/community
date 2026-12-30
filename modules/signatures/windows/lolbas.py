@@ -1,17 +1,12 @@
 from lib.cuckoo.common.abstracts import Signature
 
+from modules.signatures.windows.windows_utilities import programs
+
 
 def _installed(text):
     """Whether the path that `text` begins with, in lower case, is where only an administrator can put a file."""
     path = text.lstrip(' \t="').partition('"')[0]
     return path.startswith(("c:\\program files\\", "c:\\program files (x86)\\")) and ".." not in path
-
-def _program(lower):
-    """The name of the program that a command starts, in lower case and without .exe."""
-    lower = lower.lstrip()
-    first = lower[1:].partition('"')[0] if lower.startswith('"') else (lower.split(None, 1) or [""])[0]
-    return first.replace("/", "\\").rpartition("\\")[2].removesuffix(".exe")
-
 
 class LOLBAS_ExecuteBinaryViaPesterPSModule(Signature):
     name = "Execute_Binary_Via_PesterPSModule"
@@ -364,7 +359,7 @@ class LOLBAS_PerformMaliciousActivitiesViaHeadlessBrowser(Signature):
 
             # I have tried it on other browsers
             browsers = ("chrome.exe", "msedge.exe", "brave.exe", "browser.exe", "dragon.exe", "vivaldi.exe")
-            if (any(process in lower for process in browsers) or _program(lower) + ".exe" in browsers) and (
+            if (any(process in lower for process in browsers) or programs(lower) & {name[:-4] for name in browsers}) and (
                 any(spawn in lower for spawn in ("cmd", "powershell", "wscript", "cscript"))
                 or ("headless" in lower and lower.count("http") > lower.count("http://localhost/allure#graph"))
             ):
@@ -531,7 +526,7 @@ class LOLBAS_ExecuteSuspiciousPowerShellViaSQLPS(Signature):
         cmdlines = self.results.get("behavior", {}).get("summary", {}).get("executed_commands", [])
         for cmdline in cmdlines:
             lower = cmdline.lower()
-            started = "sqltoolsps.exe" in lower or "sqlps.exe" in lower or _program(lower) in ("sqltoolsps", "sqlps")
+            started = "sqltoolsps.exe" in lower or "sqlps.exe" in lower or programs(lower) & {"sqltoolsps", "sqlps"}
             if started and any(
                 arg in lower
                 for arg in (
@@ -613,7 +608,7 @@ class LOLBAS_ExecuteBinaryViaCDB(Signature):
         cmdlines = self.results.get("behavior", {}).get("summary", {}).get("executed_commands", [])
         for cmdline in cmdlines:
             lower = cmdline.lower()
-            if ("cdb.exe" in lower or _program(lower) == "cdb") and any(arg in lower for arg in ("-cf", "-c", "-pd")):
+            if ("cdb.exe" in lower or "cdb" in programs(lower)) and any(arg in lower for arg in ("-cf", "-c", "-pd")):
                 self.data.append({"command": cmdline})
                 return True
 
