@@ -14,12 +14,20 @@
 # along with this program.  If not, see <http://www.gnu.org/licenses/>.
 
 import base64
-import binascii
 
 from lib.cuckoo.common.abstracts import Signature
 from lib.cuckoo.common.utils import convert_to_printable
 
 from modules.signatures.utils import re
+
+
+def _decoded(encoded):
+    """The text of a base64 string, for the report, or None. Its author is the sample's: a string that is none, or half a character, ends nothing."""
+    try:
+        decoded = base64.b64decode(encoded)
+    except ValueError:
+        return None
+    return convert_to_printable(decoded.decode("UTF-16", errors="replace") if b"\x00" in decoded else decoded)
 
 
 class PowershellCommandSuspicious(Signature):
@@ -89,34 +97,18 @@ class PowershellCommandSuspicious(Signature):
                 if "-e " in lower or "/e " in lower or "-en " in lower or "/en " in lower or "-enc" in lower or "/enc" in lower:
                     b64strings = re.findall(r"[-\/][eE][nNcCoOdDeEmMaA]{0,13}\ (\S+)", cmdline)
                     for b64string in b64strings:
-                        b64 = True
-                        encoded = str(b64string)
-                        try:
-                            base64.b64decode(encoded)
-                        except binascii.Error:
-                            b64 = False
-                        if b64:
-                            decoded = base64.b64decode(encoded)
-                            if b"\x00" in decoded:
-                                decoded = base64.b64decode(encoded).decode("UTF-16")
-                            self.data.append({"decoded_base64_string": convert_to_printable(decoded)})
+                        decoded = _decoded(b64string)
+                        if decoded is not None:
+                            self.data.append({"decoded_base64_string": decoded})
 
                 if "frombase64string(" in lower:
                     b64strings = re.findall(
-                        r"[fF][rR][oO][mM][bB][aA][sS][eE]64[sS][tT][rR][iI][nN][gG]\([\"\'](\S+)[\"\']\)", cmdline
+                        r"[fF][rR][oO][mM][bB][aA][sS][eE]64[sS][tT][rR][iI][nN][gG]\([\"\']([^\s\"\']+)[\"\']\)", cmdline
                     )
                     for b64string in b64strings:
-                        b64 = True
-                        encoded = str(b64string)
-                        try:
-                            base64.b64decode(encoded)
-                        except binascii.Error:
-                            b64 = False
-                        if b64:
-                            decoded = base64.b64decode(encoded)
-                            if b"\x00" in decoded:
-                                decoded = base64.b64decode(encoded).decode("UTF-16")
-                            self.data.append({"decoded_base64_string": convert_to_printable(decoded)})
+                        decoded = _decoded(b64string)
+                        if decoded is not None:
+                            self.data.append({"decoded_base64_string": decoded})
 
         return ret
 
@@ -184,27 +176,22 @@ class PowershellRenamed(Signature):
                     b64strings = re.findall(r"[-\/][eE][nNcCoOdDeEmMaA]{0,13}\ (\S+)", cmdline)
                     for b64string in b64strings:
                         encoded = str(b64string)
-                        if re.match("^([A-Za-z0-9+/]{4})*([A-Za-z0-9+/]{3}=|[A-Za-z0-9+/]{2}==)?$", encoded):
+                        # (PowerShell is given UTF-16: another program's `-encoding utf8` is none)
+                        if re.match("^([A-Za-z0-9+/]{4})*([A-Za-z0-9+/]{3}=|[A-Za-z0-9+/]{2}==)?$", encoded) and b"\x00" in base64.b64decode(encoded):
                             ret = True
                             self.data.append({"command": cmdline})
-                            decoded = base64.b64decode(encoded)
-                            if b"\x00" in decoded:
-                                decoded = base64.b64decode(encoded).decode("UTF-16")
-                            self.data.append({"decoded_base64_string": convert_to_printable(decoded)})
+                            self.data.append({"decoded_base64_string": _decoded(encoded)})
 
                 if "frombase64string(" in lower:
                     b64strings = re.findall(
-                        r"[fF][rR][oO][mM][bB][aA][sS][eE]64[sS][tT][rR][iI][nN][gG]\([\"\'](\S+)[\"\']\)", cmdline
+                        r"[fF][rR][oO][mM][bB][aA][sS][eE]64[sS][tT][rR][iI][nN][gG]\([\"\']([^\s\"\']+)[\"\']\)", cmdline
                     )
                     for b64string in b64strings:
                         encoded = str(b64string)
                         if re.match("^([A-Za-z0-9+/]{4})*([A-Za-z0-9+/]{3}=|[A-Za-z0-9+/]{2}==)?$", encoded):
                             ret = True
                             self.data.append({"command": cmdline})
-                            decoded = base64.b64decode(encoded)
-                            if "\x00" in decoded:
-                                decoded = base64.b64decode(encoded).decode("UTF-16")
-                            self.data.append({"decoded_base64_string": convert_to_printable(decoded)})
+                            self.data.append({"decoded_base64_string": _decoded(encoded)})
 
         return ret
 
