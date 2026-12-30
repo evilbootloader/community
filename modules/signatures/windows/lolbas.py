@@ -531,7 +531,8 @@ class LOLBAS_ExecuteSuspiciousPowerShellViaSQLPS(Signature):
         cmdlines = self.results.get("behavior", {}).get("summary", {}).get("executed_commands", [])
         for cmdline in cmdlines:
             lower = cmdline.lower()
-            if (any(process in lower for process in ("sqltoolsps.exe", "sqlps.exe")) or _program(lower) in ("sqltoolsps", "sqlps")) and any(
+            started = "sqltoolsps.exe" in lower or "sqlps.exe" in lower or _program(lower) in ("sqltoolsps", "sqlps")
+            if started and any(
                 arg in lower
                 for arg in (
                     "-e",

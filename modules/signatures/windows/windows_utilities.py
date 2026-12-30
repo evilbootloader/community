@@ -7,8 +7,8 @@ from modules.signatures.utils import re
 
 
 def programs(command):
-    """The programs that a command starts, in lower case, without path and .exe: the first, and those of the text that a shell is given in it. What stands
-    elsewhere in the command is an argument: any text, which its author chooses."""
+    """The programs that a command starts, in lower case, without path and .exe: the first, and those of the text that a shell
+    is given in it. What stands elsewhere in the command is an argument: any text, which its author chooses."""
     found = set()
     for part in re.split(r"[&|()\n]|\s/[ckr]|\s-c\w*\s", command.lower().replace("^", "")):
         part = part.strip(" \t'@=,;")
@@ -22,7 +22,8 @@ def commands(results):
     """The commands of a report without those of sandboxd's own launch: a batch file runs in the very shell that waited with ping."""
     behavior = results.get("behavior", {})
     launch = {p.get("environ", {}).get("CommandLine") for p in behavior.get("processes", []) if p.get("launcher")}
-    return [c for c in behavior.get("summary", {}).get("executed_commands", []) if " ".join(c.replace('"', "").split()) not in launch]
+    executed = behavior.get("summary", {}).get("executed_commands", [])
+    return [c for c in executed if " ".join(c.replace('"', "").split()) not in launch]
 
 
 class UsesWindowsUtilitiesScheduler(Signature):

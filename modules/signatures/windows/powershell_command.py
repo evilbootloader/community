@@ -22,7 +22,8 @@ from modules.signatures.utils import re
 
 
 def _decoded(encoded):
-    """The text of a base64 string, for the report, or None. Its author is the sample's: a string that is none, or half a character, ends nothing."""
+    """The text of a base64 string, for the report, or None. The sample writes it: a string that is none, or half a character,
+    ends nothing."""
     try:
         decoded = base64.b64decode(encoded)
     except ValueError:
@@ -179,7 +180,8 @@ class PowershellRenamed(Signature):
                     for b64string in b64strings:
                         encoded = str(b64string)
                         # (PowerShell is given UTF-16: another program's `-encoding utf8` is none)
-                        if re.match("^([A-Za-z0-9+/]{4})*([A-Za-z0-9+/]{3}=|[A-Za-z0-9+/]{2}==)?$", encoded) and b"\x00" in base64.b64decode(encoded):
+                        valid = re.match("^([A-Za-z0-9+/]{4})*([A-Za-z0-9+/]{3}=|[A-Za-z0-9+/]{2}==)?$", encoded)
+                        if valid and b"\x00" in base64.b64decode(encoded):
                             ret = True
                             self.data.append({"command": cmdline})
                             self.data.append({"decoded_base64_string": _decoded(encoded)})

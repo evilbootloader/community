@@ -559,7 +559,8 @@ class WiperFileEofTruncation(Signature):
         if self.get_argument(call, "Operation") != "FileEndOfFileInformation" or int(self.get_argument(call, "FileSize") or "1", 16):
             return None
 
-        if not filepath or filepath in self.created_files or any(n in filepath for n in self.noise_paths):
+        # (a name that filetracer could not read is `<UNKNOWN>`)
+        if "\\" not in filepath or filepath in self.created_files or any(n in filepath for n in self.noise_paths):
             return None
 
         if filepath not in self.truncated_files:

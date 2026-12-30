@@ -20,7 +20,8 @@ from modules.signatures.windows.windows_utilities import programs
 
 
 def runs(signature, names, arguments=""):
-    """Whether a command starts one of `names`, with arguments that the expression `arguments` is in. cmd.exe puts a second blank after the name."""
+    """Whether a command starts one of `names`, with arguments that the expression `arguments` is in. cmd.exe puts a second
+    blank after the name."""
     for cmdline in signature.results.get("behavior", {}).get("summary", {}).get("executed_commands", []):
         if not programs(cmdline).isdisjoint(names) and re.search(arguments, cmdline, re.I):
             signature.data.append({"command": cmdline})

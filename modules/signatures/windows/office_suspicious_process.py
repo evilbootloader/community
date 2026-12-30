@@ -44,7 +44,8 @@ class OfficeSuspiciousProcesses(Signature):
         processname = process["process_name"].lower()
         started = {name + ".exe" for name in programs(self.get_argument(call, "CommandLine") or "")}
         # The file that runs, whatever the command says
-        started.add((self.get_argument(call, "ImagePathName") or self.get_argument(call, "ApplicationName") or "").lower().rpartition("\\")[2])
+        image = self.get_argument(call, "ImagePathName") or self.get_argument(call, "ApplicationName") or ""
+        started.add(image.lower().rpartition("\\")[2])
         if not started.isdisjoint(self.suspiciousprocs):
             if processname in self.officeprocs:
                 self.mastertrigger = True

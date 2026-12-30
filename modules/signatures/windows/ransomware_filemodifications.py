@@ -130,7 +130,8 @@ class RansomwareFileModifications(Signature):
         elif call["syscall"] == "NtWriteFile":
             if name in self._created or name in self._overwritten_files:
                 return None
-            if name.startswith("\\device\\") or "\\appdata\\" in name or self._is_noise_path(name):
+            # (a name that filetracer could not read is `<UNKNOWN>`)
+            if "\\" not in name or name.startswith("\\device\\") or "\\appdata\\" in name or self._is_noise_path(name):
                 return None
             self._overwritten_files.add(name)
             self.modifiedexistingcount += 1

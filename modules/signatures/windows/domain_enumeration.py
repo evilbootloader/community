@@ -49,7 +49,8 @@ class DomainEnumerationCommands(Signature):
                 ret = True
                 self.data.append({"command": cmdline})
 
-            if programs(cmdline) & {"net", "net1"} and "domain" in lower and ("view" in lower or "group" in lower or "user" in lower):
+            asks = "domain" in lower and ("view" in lower or "group" in lower or "user" in lower)
+            if asks and programs(cmdline) & {"net", "net1"}:
                 ret = True
                 self.data.append({"command": cmdline})
 
