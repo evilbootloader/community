@@ -1,6 +1,7 @@
 # Linux defense evasion, from the kernel's side of DRAKVUF's trace.
 
 import posixpath
+import re
 
 from modules.signatures.drakvuf_utils import (
     HOME, CommandSignature, FdTable, FileLineage, KernelSignature, PathSignature, LINUX_REBOOT_CMD, LINUX_REBOOT_MAGIC1,
@@ -137,7 +138,10 @@ class Argv0Spoofing(KernelSignature):
     names (`python3` for python3.11) are not spoofing; nor is the name of
     a symlink to the program (`pkill`, which is /usr/bin/pgrep), which is
     the path the exec was given (FileName) where ImagePathName is the file
-    it resolved to."""
+    it resolved to. That goes for the system's own programs: of a file from
+    elsewhere the sample chose the name, `bash` or `s`, and to be shown as a
+    daemon it has to be called that, but for a version (nginx-1.25). A name
+    in brackets is a kernel thread's whatever runs."""
 
     name = "linux_argv0_spoofing"
     description = "Starts a program under a name other than its own (argv[0]), to pass for another process"
@@ -147,28 +151,34 @@ class Argv0Spoofing(KernelSignature):
     filter_apinames = {"do_execveat_common"}
     _MULTICALL = frozenset(("busybox", "toybox", "toolbox", "coreutils", "bash", "dash", "sh", "kmod", "snap", "snapd",
                             "systemctl", "udevadm", "ld-linux-x86-64.so.2", "vi", "vim", "x86_64-linux-gnu-gcc"))
+    _VERSION = re.compile(r"[-_.:]?(?:\d[\d.]*)?")
 
     def __init__(self, *args, **kwargs):
         KernelSignature.__init__(self, *args, **kwargs)
+        self.fds = FdTable()
         self.strong = False
 
     def on_call(self, call, process):
+        own = self.running(call, process).name(process.get("process_id")) is not None
         info = exec_info(call)
         if not info or not info["cmdline"]:
             return None
         image = base(info["image"])
         argv0 = info["cmdline"].split(" ", 1)[0]
-        shown = posixpath.basename(argv0).lstrip("-")
+        bracket = argv0.startswith("[") and argv0 != "["        # `[` is a program
+        shown = argv0 if bracket else posixpath.basename(argv0).lstrip("-")
         if info["image"].startswith("/proc/self/exe") or info["image"].startswith("/proc/{}/exe".format(process.get("process_id"))):
             self.hit({"exec": info["image"], "argv0": argv0, "process": label(process)})
             return None
-        if not shown or not image or image in self._MULTICALL:
+        if not shown or not image or own and image in self._MULTICALL and not bracket:
             return None
+        daemon = bracket or any_match(_DAEMON_NAMES, argv0) is not None
         # The resolved image, the path exec was given, a script's interpreter.
         for program in (image, base(info["filename"]), base(info["interp"])):
-            if program and (shown == program or shown.startswith(program) or program.startswith(shown)):
+            short, long_ = sorted((shown, program), key=len)
+            if program and long_.startswith(short) and (own or not daemon or self._VERSION.fullmatch(long_, len(short))):
                 return None
-        if any_match(_DAEMON_NAMES, argv0) or argv0.startswith("["):
+        if daemon:
             self.strong = True
         self.hit({"image": info["image"], "argv0": argv0, "process": label(process)})
         return None

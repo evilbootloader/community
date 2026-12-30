@@ -4,6 +4,9 @@
 # connected to, and the memory of other processes it read (a refused read of
 # that is none).
 
+import re
+
+from sandboxd.postprocessing.process_tree import cloned_pid
 from modules.signatures.drakvuf_utils import (
     HOME, FdTable, KernelSignature, PathSignature, PtraceCalls, arg, compile_all, any_match, endpoint, exec_info, label,
     memory_of, name, ok, open_flags, path_of, plugin, ret, to_int, O_PATH,
@@ -179,14 +182,48 @@ class KerberosCredentials(_CredentialRead):
 
 
 class ShellHistoryAccess(_CredentialRead):
+    """A history read by another program than the one that keeps it. A shell
+    or an interpreter loads its own when a person is at it: one that was given
+    a script, code or a file of start-up commands reads what those say."""
+
     name = "linux_shell_history_access"
     description = "Reads shell or client histories, where passwords typed on command lines end up"
     severity = 2
     ttps = ["T1552", "T1552.003"]
-    owners = frozenset(("bash", "zsh", "sh", "dash", "ksh", "mksh", "ash", "fish", "python", "python3", "mysql", "psql",
-                        "sqlite3", "node", "redis-cli", "mongo", "mongosh", "less", "vim", "vi"))
     paths = (r"/\.(?:bash|zsh|sh|ksh|ash|python|mysql|psql|sqlite|node_repl|rediscli|dbshell)_history$",
              r"/\.(?:zhistory|history)$", r"/\.local/share/fish/fish_history$")
+    _INTERPRETERS = {
+        "bash": (".bash_history", ".sh_history"), "sh": (".sh_history", ".bash_history", ".ash_history"), "ash": (".ash_history",),
+        "busybox": (".ash_history",), "ksh": (".sh_history", ".ksh_history"), "mksh": (".sh_history",), "zsh": (".zsh_history", ".zhistory", ".history"),
+        "csh": (".history",), "tcsh": (".history",), "fish": ("fish_history",), "python": (".python_history",),
+        "python3": (".python_history",), "node": (".node_repl_history",)}
+    _CLIENTS = {"mysql": ".mysql_history", "psql": ".psql_history", "sqlite3": ".sqlite_history", "redis-cli": ".rediscli_history"}
+    # Options that leave the run a person's
+    _INTERACTIVE = re.compile(r"-[ilqv]+|--(?:login|norc|noprofile|posix|interactive)")
+
+    def __init__(self, *args, **kwargs):
+        _CredentialRead.__init__(self, *args, **kwargs)
+        self.given = set()      # pids that run something with words the options above are not
+
+    def on_call(self, call, process):
+        pid, info = process.get("process_id"), exec_info(call)
+        if info is not None:
+            self.given.discard(pid)
+            if not all(self._INTERACTIVE.fullmatch(word) for word in info["cmdline"].split()[1:]):
+                self.given.add(pid)
+        elif name(call) == "kernel_clone":
+            child = cloned_pid({"NewPid": to_int(arg(call, "ProcessId", "NewPid"))})
+            self.given.discard(child)       # it may have been another's number
+            if pid in self.given:
+                self.given.add(child)
+        return _CredentialRead.on_call(self, call, process)
+
+    def wanted(self, path, kind, call, process):
+        pid = process.get("process_id")
+        program, history = self.fds.programs.name(pid), path.rsplit("/", 1)[-1]
+        if history == self._CLIENTS.get(program) or history in self._INTERPRETERS.get(program, ()) and pid not in self.given:
+            return False
+        return _CredentialRead.wanted(self, path, kind, call, process)
 
 
 class ProcessMemoryRead(KernelSignature):

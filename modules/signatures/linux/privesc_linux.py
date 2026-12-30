@@ -2,14 +2,16 @@
 # of DRAKVUF's trace.
 
 import posixpath
+import re
 
 from modules.signatures.drakvuf_utils import (
-    CLONE_NEWNS, CLONE_NEWUSER, OPEN_SERVICES, CommandSignature, KernelSignature, PathSignature, any_match, arg, base, compile_all,
+    CLONE_NEWNS, CLONE_NEWUSER, OPEN_SERVICES, CommandSignature, FdTable, KernelSignature, PathSignature, any_match, arg, base, compile_all,
     env_values, exec_info, file_events, label, name, ok, open_flags, path_of, to_int, u32,
 )
 
 # Programs that are setuid-root by design: an exec of one that raises the
-# effective uid is normal.
+# effective uid is normal, where the system has them.
+_SETUID_PLACES = re.compile(r"^/(?:usr|bin|sbin|lib\w*|opt|snap|system|system_ext|apex|vendor|product)/")
 SETUID_PROGRAMS = frozenset((
     "sudo", "sudoedit", "su", "pkexec", "passwd", "chsh", "chfn", "newgrp", "gpasswd", "mount", "umount", "fusermount",
     "fusermount3", "ping", "ping6", "at", "crontab", "ssh-keysign", "dbus-daemon-launch-helper", "polkit-agent-helper-1",
@@ -23,7 +25,9 @@ class PrivilegeEscalationExec(KernelSignature):
     """An exec that turned a non-root caller's effective uid into root
     (procmon's old and new credentials) for a program that is not one of
     the system's setuid tools: a setuid copy of a shell, a setuid program
-    planted earlier, an exploit's payload."""
+    planted earlier, an exploit's payload, whatever it is called. (Not
+    Programs.name, which is None for a program started with a library path of
+    an application's: the loader takes none in a setuid program.)"""
 
     name = "linux_privilege_escalation_exec"
     description = "Gains root through an exec of a program that is not a standard setuid tool"
@@ -33,11 +37,16 @@ class PrivilegeEscalationExec(KernelSignature):
     ttps = ["T1068", "T1548", "T1548.001"]
     filter_apinames = {"do_execveat_common"}
 
+    def __init__(self, *args, **kwargs):
+        KernelSignature.__init__(self, *args, **kwargs)
+        self.fds = FdTable()
+
     def on_call(self, call, process):
+        programs = self.running(call, process)
         info = exec_info(call)
         if not info or info["euid"] != 0 or info["oeuid"] in (None, 0):
             return None
-        if base(info["image"]) in SETUID_PROGRAMS:
+        if base(info["image"]) in SETUID_PROGRAMS and _SETUID_PLACES.match(info["image"]) and not programs._samples(info["image"]):
             return None
         self.hit({"image": info["image"], "command": info["cmdline"], "euid_before": info["oeuid"], "process": label(process)})
         return None
