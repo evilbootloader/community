@@ -76,11 +76,10 @@ class Autorun_scheduler(Signature):
                             break
 
                     if not in_whitelist:
-                        data = self.registry_writes.get(match, "unknown")
-                        if data.lower() != "c:\\program files\\java\\jre7\\bin\\jp2iexp.dll":
-                            self.data.append({"regkey": match})
-                            self.data.append({"data": data})
-                            self.found_autorun = True
+                        # The last value that came through the API, for the reader: one written past it is not known here
+                        self.data.append({"regkey": match})
+                        self.data.append({"data": self.registry_writes.get(match) or "unknown"})
+                        self.found_autorun = True
 
         indicators = [r".*\\WINDOWS\\Tasks\\.*"]
 
@@ -184,11 +183,10 @@ class Autorun(Signature):
                             break
 
                     if not in_whitelist:
-                        data = self.registry_writes.get(match, "unknown")
-                        if data.lower() != "c:\\program files\\java\\jre7\\bin\\jp2iexp.dll":
-                            self.data.append({"regkey": match})
-                            self.data.append({"data": data})
-                            self.found_autorun = True
+                        # The last value that came through the API, for the reader: one written past it is not known here
+                        self.data.append({"regkey": match})
+                        self.data.append({"data": self.registry_writes.get(match) or "unknown"})
+                        self.found_autorun = True
 
         indicators = [
             r".*\\win\.ini$",

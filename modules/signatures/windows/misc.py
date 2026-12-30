@@ -540,27 +540,16 @@ class MountCopyToWebDavShare(Signature):
     def run(self):
         for cmdline in self.results.get("behavior", {}).get("summary", {}).get("executed_commands", []):
             lower = cmdline.lower()
-            if ("rundll32.exe" in lower and "\\program files\\microsoft office\\root\\office16\\mlcfg32.cpl" in lower) or (
-                any(
-                    proc in lower
-                    for proc in (
-                        r"c:\\program files\\microsoft office\\root\\office16\\winproj.exe",
-                        r"d:\\sf-deploy\\console\\console.exe",
-                        r"c:\\program files\\windowsapps\\mycaseinc.mycasefilesync_*\\app\\mycase desktop.exe",
-                    )
-                )
-            ):
-                return False
-
             if (
                 ("explorer.exe" in lower and "\\" in lower and "@" in lower)
                 or ("net.exe" in lower and "use" in lower)
                 or (any(arg in lower for arg in ("http", "webdav")) and "/user" in lower and "//localhost" not in lower)
                 or (
                     any(proc in lower for proc in ("expand.exe", "xcopy.exe", "cmd.exe"))
-                    and any(arg in lower for arg in (r"\\\\webdav", "davwwwroot"))
+                    and any(arg in lower for arg in ("\\\\webdav", "davwwwroot"))
                 )
             ):
+                self.data.append({"command": cmdline})
                 return True
 
         return False
