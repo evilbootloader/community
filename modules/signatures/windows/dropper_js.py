@@ -15,7 +15,7 @@
 
 from lib.cuckoo.common.abstracts import Signature
 
-from modules.signatures.utils import re
+from modules.signatures.utils import re, script_text
 
 
 class EXEDropper_JS(Signature):
@@ -33,22 +33,17 @@ class EXEDropper_JS(Signature):
 
     filter_analysistypes = set(["file"])
 
-    filter_categories = set(["browser"])
-    # backward compat
-    filter_apinames = set(["JsEval"])
+    filter_apinames = set(["AmsiScanBuffer"])
 
     def on_call(self, call, process):
-        buf = False
-        if call["api"] == "JsEval":
-            buf = self.get_argument(call, "Javascript")
-        else:
-            buf = self.get_argument(call, "Script")
-
+        buf = script_text(self, call)
         if not buf:
             return
 
-        if re.search(r'(Save|Write)ToFile(\(|\/).*?\.exe"', buf, re.IGNORECASE | re.DOTALL):
-            self.data.append({"dropper_script": buf})
+        # On one line: a script's other calls are on lines of their own
+        found = re.search(r'[^\n]*(Save|Write)ToFile(\(|\/)[^\n]*?\.exe"[^\n]*', buf, re.IGNORECASE)
+        if found:
+            self.data.append({"dropper_script": found.group(0)})
             if self.pid:
                 self.mark_call()
             return True

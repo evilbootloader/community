@@ -78,3 +78,34 @@ class AmsiEnumeration(Signature):
         if self.ret:
             self.data.append({"amsi_enumeration": list(self.amsi_events)})
         return self.ret
+
+
+class AmsiScanRefused(Signature):
+    name = "amsi_scan_refused"
+    description = "AMSI refused to scan a script or an assembly as if it had been called wrongly, though the call was right: its code or its context in the process was written over"
+    severity = 3
+    confidence = 90
+    categories = ["defense_evasion"]
+    authors = ["sandbox_project"]
+    minimum = "1.3"
+    evented = True
+    ttps = ["T1562", "T1562.001"]
+
+    filter_apinames = {"AmsiScanBuffer"}
+
+    # E_INVALIDARG is what the usual patch of AmsiScanBuffer returns (mov eax, 80070057h; ret), and what the
+    # function itself says where the context is no longer one. Of a call that has content and a length AMSI has
+    # no other reason to say it.
+    def on_call(self, call, process):
+        try:
+            status = int(str(call.get("return")), 0) & 0xFFFFFFFF
+            length = int(str(self.get_argument(call, "Length")), 0)
+        except ValueError:
+            return
+        content = self.get_argument(call, "Script") or self.get_argument(call, "Buffer")
+        if status != 0x80070057 or not length or content in (None, "", "0x0"):
+            return
+        if self.pid:
+            self.mark_call()
+        self.data.append({"process": f"{process['process_name']} (PID: {process['process_id']})"})
+        return True

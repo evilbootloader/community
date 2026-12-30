@@ -14,6 +14,7 @@
 # along with this program.  If not, see <http://www.gnu.org/licenses/>.
 
 from lib.cuckoo.common.abstracts import Signature
+from modules.signatures.utils import script_text
 
 SCRIPT_HOSTS = ("cscript.exe", "jscript.exe", "mshta.exe", "wscript.exe")
 COPIES = {"CopyFileA", "CopyFileW", "CopyFileExA", "CopyFileExW", "CopyFile2"}
@@ -152,34 +153,18 @@ class SuspiciousJSScript(Signature):
             "wscript.shell",
         ]
 
-    filter_apinames = set(["JsEval", "COleScript_ParseScriptText"])
+    filter_apinames = set(["AmsiScanBuffer"])
 
     def on_call(self, call, process):
-        if call["api"] == "JsEval":
-            pname = process["process_name"]
-            if pname.lower() in ["cscript.exe", "jscript.exe", "mshta.exe", "wscript.exe"]:
-                javascript = self.get_argument(call, "JavaScript")
-                if javascript:
-                    for suspicious in self.suspicious:
-                        if suspicious in javascript.lower():
-                            self.data.append({"process": pname})
-                            self.ret = True
-                            if self.pid:
-                                self.mark_call()
-                            break
-
-        if call["api"] == "COleScript_ParseScriptText":
-            pname = process["process_name"]
-            if pname.lower() in ["cscript.exe", "jscript.exe", "wscript.exe"]:
-                javascript = self.get_argument(call, "Script")
-                if javascript:
-                    for suspicious in self.suspicious:
-                        if suspicious in javascript.lower():
-                            self.data.append({"process": pname})
-                            self.ret = True
-                            if self.pid:
-                                self.mark_call()
-                            break
+        script = script_text(self, call)
+        for line in script.splitlines():
+            if any(word in line.lower() for word in self.suspicious):
+                self.ret = True
+                if {"process": process["process_name"], "script": line} not in self.data:
+                    self.data.append({"process": process["process_name"], "script": line})
+                if self.pid:
+                    self.mark_call()
+                break
 
     def on_complete(self):
         return self.ret

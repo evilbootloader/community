@@ -14,6 +14,7 @@
 # along with this program.  If not, see <http://www.gnu.org/licenses/>.
 
 from lib.cuckoo.common.abstracts import Signature
+from modules.signatures.utils import script_text
 
 
 class JS_Phish(Signature):
@@ -30,9 +31,7 @@ class JS_Phish(Signature):
     ttps += ["T1059.007"]  # MITRE v7,8
     mbcs = ["OB0009", "E1059"]
 
-    filter_categories = set(["browser"])
-    # backward compat
-    filter_apinames = set(["JsEval", "COleScript_Compile", "COleScript_ParseScriptText"])
+    filter_apinames = set(["AmsiScanBuffer"])
 
     def __init__(self, *args, **kwargs):
         Signature.__init__(self, *args, **kwargs)
@@ -47,21 +46,19 @@ class JS_Phish(Signature):
             ('alert("Invalid Card Number")', "Banking"),
             ('alert("Invalid Card Verification Number")', "Banking"),
         ]
+        self.found = set()
         self.lurehits = set()
         self.totalhits = 0
 
     def on_call(self, call, process):
-        buf = False
-        if call["api"] == "JsEval":
-            buf = self.get_argument(call, "Javascript")
-        else:
-            buf = self.get_argument(call, "Script")
-
+        buf = script_text(self, call)
         if not buf:
             return
 
         for lure in self.lures:
-            if lure[0].lower() in buf.lower():
+            # What a script did before is in each of its later texts
+            if lure[0] not in self.found and lure[0].lower() in buf.lower():
+                self.found.add(lure[0])
                 self.lurehits.add(lure[1])
                 self.totalhits += 1
                 if self.pid:

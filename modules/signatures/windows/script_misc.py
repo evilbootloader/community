@@ -15,6 +15,7 @@
 
 
 from lib.cuckoo.common.abstracts import Signature
+from modules.signatures.utils import script_text
 
 
 class JavaScriptTimer(Signature):
@@ -35,34 +36,18 @@ class JavaScriptTimer(Signature):
             "settimeout",
         ]
 
-    filter_apinames = set(["JsEval", "COleScript_ParseScriptText"])
+    filter_apinames = set(["AmsiScanBuffer"])
 
     def on_call(self, call, process):
-        if call["api"] == "JsEval":
-            pname = process["process_name"]
-            if pname.lower() in ("cscript.exe", "jscript.exe", "mshta.exe", "wscript.exe"):
-                javascript = self.get_argument(call, "JavaScript")
-                if javascript:
-                    for timer in self.javascripttimer:
-                        if timer in javascript.lower():
-                            self.data.append({"process": pname})
-                            self.ret = True
-                            if self.pid:
-                                self.mark_call()
-                            break
-
-        if call["api"] == "COleScript_ParseScriptText":
-            pname = process["process_name"]
-            if pname.lower() in ("cscript.exe", "jscript.exe", "wscript.exe"):
-                javascript = self.get_argument(call, "Script")
-                if javascript:
-                    for javascripttimer in self.javascripttimer:
-                        if javascripttimer in javascript.lower():
-                            self.data.append({"process": pname})
-                            self.ret = True
-                            if self.pid:
-                                self.mark_call()
-                            break
+        script = script_text(self, call)
+        for line in script.splitlines():
+            if any(word in line.lower() for word in self.javascripttimer):
+                self.ret = True
+                if {"process": process["process_name"], "script": line} not in self.data:
+                    self.data.append({"process": process["process_name"], "script": line})
+                if self.pid:
+                    self.mark_call()
+                break
 
     def on_complete(self):
         return self.ret
