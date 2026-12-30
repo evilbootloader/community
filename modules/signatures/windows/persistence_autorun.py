@@ -137,16 +137,19 @@ class Autorun(Signature):
             starttype = int(self.get_argument(call, "StartType") or self.get_argument(call, "dwStartType"), 0)
             servicename = self.get_argument(call, "ServiceName")
             binpath = self.get_argument(call, "BinaryPathName")
+            replaced = False
             if call["api"].startswith("CreateService"):
                 self.services[(servicename or "").lower()] = binpath
-            elif (servicename or "").lower() in self.services:
-                binpath = self.services[servicename.lower()]
             else:
-                # One of Windows' own, or another program's: a script of an administrator changes how those start
-                return
-            if starttype < 3:
+                # One that is there already too: to have RemoteRegistry start, or another program in its place, is as good as one of its own
+                binpath = self.get_argument(call, "lpBinaryPathName")
+                replaced = binpath not in (None, "", "0x0")
+                if not replaced:
+                    binpath = self.services.get((servicename or "").lower())
+            if starttype < 3 or replaced:
                 self.data.append({"service": servicename})
-                self.data.append({"service_path": binpath})
+                if binpath:
+                    self.data.append({"service_path": binpath})
                 self.found_autorun = True
                 if self.pid:
                     self.mark_call()
