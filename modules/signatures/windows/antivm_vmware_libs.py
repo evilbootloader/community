@@ -28,15 +28,17 @@ class VMwareDetectLibs(Signature):
     ttps += ["U1333", "U1314"]  # Unprotect
     mbcs = ["OB0001", "B0009", "B0009.001", "OB0007", "E1083"]
 
-    filter_apinames = set(["LdrLoadDll"])
+    filter_apinames = set(["LdrLoadDll", "LdrGetDllHandle"])
 
     def on_call(self, call, process):
         indicators = [
             "vmGuestLib.dll",
         ]
 
+        # With its folder or without, with .dll or without: the loader takes each
+        dllname = (self.get_argument(call, "FileName") or "").lower().rpartition("\\")[2].removesuffix(".dll")
         for indicator in indicators:
-            if self.check_argument_call(call, pattern=indicator, name="FileName", ignorecase=True):
+            if dllname == indicator.lower().removesuffix(".dll"):
                 if self.pid:
                     self.mark_call()
                 return True

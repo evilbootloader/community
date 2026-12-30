@@ -21,6 +21,8 @@ class antidebug_addvectoredexceptionhandler(Signature):
     name = "antidebug_addvectoredexceptionhandler"
     description = "AddVectoredExceptionHandler detected (possible anti-debug)"
     severity = 1
+    # The runtimes of Go, Rust and .NET set one in every program
+    confidence = 50
     categories = ["anti-debug"]
     authors = ["redsand"]
     minimum = "1.3"
@@ -28,10 +30,10 @@ class antidebug_addvectoredexceptionhandler(Signature):
     ttps = ["T1106"]  # MITRE v6,7,8
     mbcs = ["OB0001", "B0001"]
 
-    filter_apinames = set(["AddVectoredExceptionHandler"])
+    # kernel32's is a forwarder to ntdll's, and the trace has the latter
+    filter_apinames = set(["AddVectoredExceptionHandler", "RtlAddVectoredExceptionHandler"])
 
     def on_call(self, call, process):
-        if call["api"] == "AddVectoredExceptionHandler":
-            if self.pid:
-                self.mark_call()
-            return True
+        if self.pid:
+            self.mark_call()
+        return True

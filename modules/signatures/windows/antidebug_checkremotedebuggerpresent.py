@@ -17,6 +17,8 @@
 from lib.cuckoo.common.abstracts import Signature
 
 PROCESS_DEBUG_PORT = 0x7
+PROCESS_DEBUG_OBJECT_HANDLE = 0x1E
+PROCESS_DEBUG_FLAGS = 0x1F
 
 
 # https://www.apriorit.com/dev-blog/367-anti-reverse-engineering-protection-techniques-to-use-before-releasing-software
@@ -42,11 +44,8 @@ class antidebug_checkremotedebuggerpresent(Signature):
             return True
         elif call["api"] == "NtQueryInformationProcess":
             ProcessInformationClass = int(self.get_raw_argument(call, "ProcessInformationClass"))
-            if ProcessInformationClass == PROCESS_DEBUG_PORT:
-                # other examples to monitor are:
-                # - ProcessDebugObjectHandle 0x1E
-                # - ProcessDebugFlags 0x1F
-                # - ProcessBasicInformation 0x00
+            # Not ProcessBasicInformation (0): its parent is what every program may ask
+            if ProcessInformationClass in (PROCESS_DEBUG_PORT, PROCESS_DEBUG_OBJECT_HANDLE, PROCESS_DEBUG_FLAGS):
                 self.ttps += ["U0120"]  # Unprotect
                 self.mbcs += ["B0001.012"]
                 if self.pid:

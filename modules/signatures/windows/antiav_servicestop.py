@@ -18,7 +18,7 @@ class AntiAVServiceStop(Signature):
     ttps += ["T1543", "T1543.003", "T1562", "T1562.001"]  # MITRE v7,8
     mbcs = ["OB0006", "F0004", "F0011"]
 
-    filter_apinames = set(["OpenServiceW", "OpenServiceA", "ControlService"])
+    filter_apinames = set(["OpenServiceW", "OpenServiceA", "ControlService", "ControlServiceExA", "ControlServiceExW"])
 
     def __init__(self, *args, **kwargs):
         Signature.__init__(self, *args, **kwargs)
@@ -36,9 +36,10 @@ class AntiAVServiceStop(Signature):
             self.handles[handle] = self.get_argument(call, "ServiceName")
             if self.pid:
                 self.mark_call()
-        elif call["api"] == "ControlService":
-            handle = int(self.get_argument(call, "ServiceHandle"), 16)
-            code = int(self.get_argument(call, "ControlCode"), 10)
+        elif call["api"].startswith("ControlService"):
+            # The Ex forms have the prototype's names alone, and the code as hex
+            handle = int(self.get_argument(call, "ServiceHandle") or self.get_argument(call, "hService"), 16)
+            code = int(self.get_argument(call, "ControlCode") or self.get_argument(call, "dwControl"), 0)
             if code == 1 and handle in self.handles and self.handles[handle] not in self.stoppedservices:
                 self.stoppedservices.append(self.handles[handle])
                 if self.pid:

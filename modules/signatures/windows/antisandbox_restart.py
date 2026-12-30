@@ -29,24 +29,42 @@ class AntiSandboxRestart(Signature):
 
     filter_apinames = set(
         [
-            "NtShutdownSystem",
-            "NtSetSystemPowerState",
             "ExitWindowsEx",
+            "InitiateShutdownA",
             "InitiateShutdownW",
+            "InitiateSystemShutdownA",
             "InitiateSystemShutdownW",
+            "InitiateSystemShutdownExA",
             "InitiateSystemShutdownExW",
-            "NtRaiseHardError",
         ]
     )
 
     def on_call(self, call, process):
-        if call["api"] == "NtRaiseHardError":
-            response = int(self.get_argument(call, "ResponseOptions"))
-            if response == 6:
-                if self.pid:
-                    self.mark_call()
-                return True
-        else:
-            if self.pid:
-                self.mark_call()
-            return True
+        if self.pid:
+            self.mark_call()
+        return True
+
+
+class AntiSandboxRestartSyscall(Signature):
+    name = "antisandbox_restart_syscall"
+    description = "Attempts to shut down, restart or crash the guest VM with a system call"
+    severity = 3
+    categories = ["anti-sandbox"]
+    authors = ["Brad Spengler"]
+    minimum = "1.3"
+    evented = True
+    # The kernel's record, made as the call is entered: it is there when the call takes the guest down, and whether the call went
+    # through ntdll or not
+    kernel_calls = True
+    ttps = ["T1106", "T1529"]  # MITRE v6,7,8
+    mbcs = ["OB0001", "B0003", "B0003.010", "OB0012"]
+
+    filter_apinames = set(["NtShutdownSystem", "NtSetSystemPowerState", "NtRaiseHardError"])
+
+    def on_call(self, call, process):
+        # A hard error is a message box, except with OptionShutdownSystem (6)
+        if call["syscall"] == "NtRaiseHardError" and int(self.get_argument(call, "ResponseOptions") or "0", 0) != 6:
+            return None
+        if self.pid:
+            self.mark_call()
+        return True

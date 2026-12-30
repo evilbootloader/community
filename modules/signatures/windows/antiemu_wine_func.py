@@ -19,7 +19,8 @@ from lib.cuckoo.common.abstracts import Signature
 class WineDetectFunc(Signature):
     name = "antiemu_wine_func"
     description = "Detects the presence of Wine emulator via function name"
-    severity = 3
+    # Not 3: game libraries, browsers and ports of Unix programs ask for it too, to work around Wine
+    severity = 2
     categories = ["anti-emulation"]
     authors = ["Optiv"]
     minimum = "1.0"
@@ -30,11 +31,16 @@ class WineDetectFunc(Signature):
     ttps += ["U1314"]  # Unprotect
     mbcs = ["OB0001", "B0004", "OB0007"]
 
-    filter_apinames = set(["LdrGetProcedureAddress"])
+    # GetProcAddress ends in LdrGetProcedureAddressForCaller
+    filter_apinames = set(["LdrGetProcedureAddress", "LdrGetProcedureAddressEx", "LdrGetProcedureAddressForCaller", "GetProcAddress"])
 
     def on_call(self, call, _):
-        funcname = self.get_argument(call, "FunctionName")
-        if not call["status"] and funcname in [
+        funcname = (
+            self.get_argument(call, "FunctionName") or self.get_argument(call, "ProcedureName") or self.get_argument(call, "lpProcName")
+        )
+        # A null address is how GetProcAddress says that there is none
+        missing = call["return"] == "0x0" if call["api"] == "GetProcAddress" else not call["status"]
+        if missing and funcname in [
             "wine_get_unix_file_name",
             "wine_get_version",
             "wine_nt_to_unix_file_name",
