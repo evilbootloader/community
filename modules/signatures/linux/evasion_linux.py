@@ -4,7 +4,7 @@ import posixpath
 
 from modules.signatures.drakvuf_utils import (
     HOME, CommandSignature, FdTable, FileLineage, KernelSignature, PathSignature, LINUX_REBOOT_CMD, LINUX_REBOOT_MAGIC1,
-    MMAP_SERVICES, MS_BIND, PROT_EXEC, PROT_WRITE, RENAME_SERVICES, TIOCSTI, UNLINK_SERVICES, UTIME_SERVICES, WDIOC,
+    MMAP_SERVICES, MS_BIND, OPEN_SERVICES, PROT_EXEC, PROT_WRITE, RENAME_SERVICES, TIOCSTI, UNLINK_SERVICES, UTIME_SERVICES, WDIOC,
     any_match, arg, args, base, command_words, compile_all, exec_info, label, mask_bits, mmap_anonymous, moved_files, name,
     new_path, ok, open_flags, path_of, resolve, s32, script_of, to_int, u32,
 )
@@ -732,7 +732,7 @@ class WatchdogTampering(KernelSignature):
         pid = process.get("process_id")
         self.fds.feed(call, pid)
         service = name(call)
-        if service in ("open", "openat", "openat2") and ok(call):
+        if service in OPEN_SERVICES and ok(call):
             path = path_of(call)
             if any_match(self._DEVICES, path):
                 self.hit({"device": path, "process": label(process)})
@@ -753,14 +753,14 @@ class OomKillerEvasion(KernelSignature):
     severity = 1
     categories = ["stealth"]
     ttps = ["T1562"]
-    filter_apinames = {"setpriority", "do_execveat_common", "open", "openat"}
+    filter_apinames = {"setpriority", "do_execveat_common"} | OPEN_SERVICES
     _PATH = compile_all((r"^/proc/(?:self|thread-self)/(?:task/\d+/)?oom_(?:score_)?adj$",))
     _COMMANDS = compile_all((r"renice\s+(?:-n\s+)?-\d+", r"nice\s+-n\s*-\d+", r"choom\s+.*-n\s+-\d+"))
 
     def on_call(self, call, process):
         pid = process.get("process_id")
         service = name(call)
-        if service in ("open", "openat") and ok(call):
+        if service in OPEN_SERVICES and ok(call):
             path = path_of(call)
             own = path and path.startswith("/proc/{}/".format(pid)) and path.endswith(("/oom_score_adj", "/oom_adj"))
             if (own or any_match(self._PATH, path)) and (open_flags(call) or 0) & 0o3:

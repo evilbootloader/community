@@ -5,8 +5,8 @@ import posixpath
 import re
 
 from modules.signatures.drakvuf_utils import (
-    BLK_WIPE, CommandSignature, EXIT_SERVICES, FdTable, KernelSignature, LINUX_REBOOT_CMD, LINUX_REBOOT_MAGIC1, PathSignature,
-    RENAME_SERVICES, UNLINK_SERVICES, any_match, arg, compile_all, descendants, exec_info, file_events, label, name,
+    BLK_WIPE, CommandSignature, EXIT_SERVICES, FdTable, KernelSignature, LINUX_REBOOT_CMD, LINUX_REBOOT_MAGIC1, OPEN_SERVICES,
+    PathSignature, RENAME_SERVICES, TRUNCATE_SERVICES, UNLINK_SERVICES, any_match, arg, compile_all, descendants, exec_info, file_events, label, name,
     new_path, ok, open_flags, open_writes, path_of, s32, to_int, u32,
 )
 
@@ -24,7 +24,7 @@ class RansomwareFileModifications(KernelSignature):
     confidence = 80
     categories = ["ransomware"]
     ttps = ["T1486"]
-    filter_apinames = set(RENAME_SERVICES) | set(UNLINK_SERVICES) | {"open", "openat", "openat2"}
+    filter_apinames = RENAME_SERVICES | UNLINK_SERVICES | OPEN_SERVICES | TRUNCATE_SERVICES
     THRESHOLD = 20
 
     def __init__(self, *args, **kwargs):
@@ -180,7 +180,7 @@ class DiskWipe(KernelSignature):
         if info is not None:
             if any_match(self._COMMANDS, info["cmdline"]):
                 self.hit({"command": info["cmdline"], "process": label(process)})
-        elif service in ("open", "openat", "openat2") and ok(call):
+        elif service in OPEN_SERVICES and ok(call):
             path = path_of(call) or ""
             if self._DISK.match(path) and open_writes(open_flags(call)):
                 self.hit({"device": path, "process": label(process)})

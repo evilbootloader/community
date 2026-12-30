@@ -5,8 +5,8 @@ import posixpath
 import re
 
 from modules.signatures.drakvuf_utils import (
-    CommandSignature, FdTable, KernelSignature, PathSignature, any_match, arg, compile_all, env_values, exec_info, label,
-    name, ok, plugin, resolve, to_int, u32,
+    OPEN_SERVICES, CommandSignature, FdTable, KernelSignature, PathSignature, any_match, arg, compile_all, env_values,
+    exec_info, file_events, label, name, ok, plugin, resolve, to_int, u32,
 )
 
 
@@ -99,33 +99,29 @@ class LdPreloadEnvironment(KernelSignature):
         return KernelSignature.on_complete(self)
 
 
-class KernelModuleLoad(KernelSignature):
+class KernelModuleLoad(PathSignature):
     name = "linux_kernel_module_load"
     description = "Loads a kernel module (init_module / finit_module, insmod or modprobe)"
     severity = 3
     confidence = 70
     categories = ["rootkit", "persistence"]
     ttps = ["T1547", "T1547.006", "T1014"]
-    filter_apinames = {"init_module", "finit_module", "do_execveat_common", "open", "openat"}
-    _COMMANDS = compile_all((r"(?:^|[/\s])insmod\s+\S+", r"(?:^|[/\s])modprobe\s+(?!-r)(?:-\S+\s+)*\S+", r"kmod\s+load"))
-    _FILES = compile_all((r"^/etc/modules$", r"^/etc/modules-load\.d/", r"^/(?:usr/)?lib/modules-load\.d/",
-                          r"^/etc/modprobe\.d/", r"^/(?:usr/)?lib/modprobe\.d/", r"^/(?:usr/)?lib/modules/[^/]+/.+\.ko(?:\.[xg]z|\.zst)?$"))
+    held_for_manager = True
+    commands = (r"(?:^|[/\s])insmod\s+\S+", r"(?:^|[/\s])modprobe\s+(?!-r)(?:-\S+\s+)*\S+", r"kmod\s+load")
+    paths = (r"^/etc/modules$", r"^/etc/modules-load\.d/", r"^/(?:usr/)?lib/modules-load\.d/",
+             r"^/etc/modprobe\.d/", r"^/(?:usr/)?lib/modprobe\.d/", r"^/(?:usr/)?lib/modules/[^/]+/.+\.ko(?:\.[xg]z|\.zst)?$")
+    _CALLS = frozenset(("init_module", "finit_module"))
+
+    def __init__(self, *args, **kwargs):
+        PathSignature.__init__(self, *args, **kwargs)
+        self.filter_apinames = self.filter_apinames | self._CALLS
 
     def on_call(self, call, process):
-        from modules.signatures.drakvuf_utils import file_events
-        service = name(call)
-        info = exec_info(call)
-        if info is not None:
-            if any_match(self._COMMANDS, info["cmdline"]) and "modprobe -r" not in info["cmdline"]:
-                self.hit({"command": info["cmdline"], "process": label(process)})
-        elif service in ("init_module", "finit_module"):
-            self.hit({"syscall": service, "params": arg(call, "param_values"), "succeeded": ok(call),
+        if name(call) in self._CALLS:
+            self.hit({"syscall": name(call), "params": arg(call, "param_values"), "succeeded": ok(call),
                       "process": label(process)})
-        else:
-            for path, kind, done in file_events(call):
-                if kind == "write" and done and any_match(self._FILES, path):
-                    self.hit({"file": path, "process": label(process)})
-        return None
+            return None
+        return PathSignature.on_call(self, call, process)
 
 
 class KernelModuleUnload(KernelSignature):
@@ -160,12 +156,11 @@ class EbpfProgramLoad(KernelSignature):
     categories = ["rootkit", "stealth"]
     confidence = 60
     ttps = ["T1014", "T1562"]
-    filter_apinames = {"bpf", "open", "openat", "mkdir"}
+    filter_apinames = {"bpf", "mkdir", "mkdirat"} | OPEN_SERVICES
     _CMDS = {5: "BPF_PROG_LOAD", 6: "BPF_OBJ_PIN", 8: "BPF_PROG_ATTACH", 17: "BPF_RAW_TRACEPOINT_OPEN", 28: "BPF_LINK_CREATE"}
     _ATTACH_TYPES = ("KPROBE", "TRACEPOINT", "RAW_TRACEPOINT", "TRACING", "LSM", "XDP", "SCHED_CLS", "SOCKET_FILTER", "CGROUP")
 
     def on_call(self, call, process):
-        from modules.signatures.drakvuf_utils import file_events
         service = name(call)
         if service == "bpf":
             if plugin(call) == "ebpfmon":

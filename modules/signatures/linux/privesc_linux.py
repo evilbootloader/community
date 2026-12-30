@@ -4,7 +4,7 @@
 import posixpath
 
 from modules.signatures.drakvuf_utils import (
-    CLONE_NEWNS, CLONE_NEWUSER, CommandSignature, KernelSignature, PathSignature, any_match, arg, base, compile_all,
+    CLONE_NEWNS, CLONE_NEWUSER, OPEN_SERVICES, CommandSignature, KernelSignature, PathSignature, any_match, arg, base, compile_all,
     env_values, exec_info, file_events, label, name, ok, open_flags, path_of, to_int, u32,
 )
 
@@ -102,8 +102,9 @@ class DirtyPipe(KernelSignature):
     """CVE-2022-0847: a file the process may only read (a setuid program,
     /etc/passwd) opened read-only and spliced into a pipe, whose stale
     page flags then let a write to the pipe change the file's page cache.
-    The syscall plugin has no splice arguments, so the pairing is by order:
-    an open of such a file, a splice right after it on the same thread."""
+    The pairing is by order, for an older engine's trace has no arguments of
+    a splice: an open of such a file, a splice right after it on the same
+    thread."""
 
     name = "linux_dirty_pipe_exploit"
     description = "Splices a protected read-only file into a pipe (Dirty Pipe pattern, CVE-2022-0847)"
@@ -111,7 +112,7 @@ class DirtyPipe(KernelSignature):
     confidence = 60
     categories = ["privilege_escalation", "exploit"]
     ttps = ["T1068"]
-    filter_apinames = {"open", "openat", "splice"}
+    filter_apinames = {"splice"} | OPEN_SERVICES
     _TARGETS = compile_all((r"^/etc/(?:passwd|shadow|sudoers|group)$", r"^/(?:usr/)?s?bin/(?:su|sudo|passwd|pkexec|mount|chsh|chfn|newgrp|gpasswd)$",
                             r"^/usr/lib/(?:openssh|dbus-1\.0)/"))
 
@@ -195,7 +196,7 @@ class KernelExploitPrimitives(KernelSignature):
     confidence = 60
     categories = ["privilege_escalation", "exploit"]
     ttps = ["T1068"]
-    filter_apinames = {"userfaultfd", "msgsnd", "add_key", "keyctl", "setxattr", "pipe", "pipe2", "open", "openat"}
+    filter_apinames = {"userfaultfd", "msgsnd", "add_key", "keyctl", "setxattr", "pipe", "pipe2"} | OPEN_SERVICES
     SPRAY = 200
 
     def __init__(self, *args, **kwargs):
@@ -208,7 +209,7 @@ class KernelExploitPrimitives(KernelSignature):
             self.severity = 3
             self.hit({"syscall": "userfaultfd", "process": label(process)})
             return None
-        if service in ("open", "openat"):
+        if service in OPEN_SERVICES:
             if (path_of(call) or "") != "/dev/ptmx":
                 return None
             service = "ptmx"
