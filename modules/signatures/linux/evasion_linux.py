@@ -414,10 +414,10 @@ class LogTampering(PathSignature):
                 r"(?:rm|unlink)\s+.*/var/log/", r"logrotate\s+-f", r"utmpdump\s+-r",
                 r"(?:auditctl\s+-D|service\s+rsyslog\s+stop|systemctl\s+stop\s+(?:rsyslog|systemd-journald|syslog))")
     _LOGIN_RECORDS = compile_all((r"^/var/(?:log|run)/(?:wtmp|btmp|lastlog|faillog|utmp)$", r"^/run/utmp$"))
-    # The logs of rsyslog, journald, auditd and the web servers: there before the sample, so a rename to one replaced it
+    # The logs of rsyslog, journald, auditd, the package manager and the web servers: there before the sample, so a rename to one replaced it
     _SYSTEM_LOGS = compile_all((
         r"^/var/(?:log|adm)/(?:(?:syslog|messages|secure|maillog|cron|debug|dmesg|(?:auth|kern|daemon|user|mail|cron|boot|sudo)\.log|"
-        r"audit/audit\.log)(?:\.\d+)?|journal/.+|(?:apache2|httpd|nginx)/[^/]*(?:access|error)[^/]*)$",))
+        r"audit/audit\.log|dpkg\.log|apt/(?:history|term)\.log)(?:\.\d+)?|journal/.+|(?:apache2|httpd|nginx)/[^/]*(?:access|error)[^/]*)$",))
     _ROTATION = compile_all((r"^/etc/logrotate\.(?:conf$|d/)", r"^/var/lib/logrotate/"))
 
     def __init__(self, *args, **kwargs):
