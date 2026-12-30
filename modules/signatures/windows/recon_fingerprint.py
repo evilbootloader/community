@@ -41,6 +41,8 @@ class Fingerprint(Signature):
             match = self.check_read_key(pattern=indicator, regex=True)
             if match:
                 self.data.append({"regkey": match})
-                return True
 
-        return False
+        # The number of the product alone is what setups and inventory tools read as well
+        if self.data and all(d["regkey"].lower().endswith("productid") for d in self.data):
+            self.severity = 1
+        return bool(self.data)
