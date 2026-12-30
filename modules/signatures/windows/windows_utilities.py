@@ -61,7 +61,7 @@ class UsesWindowsUtilitiesScheduler(Signature):
 class UsesWindowsUtilities(Signature):
     name = "uses_windows_utilities"
     description = "Uses Windows utilities for basic functionality"
-    severity = 1  # as any batch file and many an installer
+    severity = 2
     confidence = 80
     categories = ["command", "lateral"]
     authors = ["Cuckoo Technologies", "Kevin Ross"]
@@ -233,7 +233,7 @@ class ScriptToolExecuted(Signature):
 class SuspiciousPingUse(Signature):
     name = "suspicious_ping_use"
     description = "A ping command was executed with the -n argument possibly to delay analysis"
-    severity = 1  # 2 from half a minute: a few seconds are how a batch file waits
+    severity = 2
     confidence = 100
     categories = ["command"]
     authors = ["Kevin Ross"]
@@ -244,12 +244,9 @@ class SuspiciousPingUse(Signature):
     def run(self):
         ret = False
         for cmdline in commands(self.results):
-            count = re.search(r"\s[-/]n\s*(\d+)", cmdline, re.I)
-            if count and "ping" in programs(cmdline):
+            if re.search(r"\s[-/]n\s*\d", cmdline, re.I) and "ping" in programs(cmdline):
                 ret = True
                 self.data.append({"command": cmdline})
-                if len(count.group(1)) > 2 or int(count.group(1)) >= 30:
-                    self.severity = 2
 
         return ret
 
@@ -745,7 +742,7 @@ class UsesWindowsUtilitiesNTDSutil(Signature):
 class UsesWindowsUtilitiesXcopy(Signature):
     name = "uses_windows_utilities_xcopy"
     description = "Uses XCOPY for copying files"
-    severity = 1  # as any batch file
+    severity = 2
     categories = ["evasion"]
     authors = ["bartblaze"]
     minimum = "1.3"

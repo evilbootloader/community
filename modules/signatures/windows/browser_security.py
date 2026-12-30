@@ -20,8 +20,6 @@ class BrowserSecurity(Signature):
     name = "browser_security"
     description = "Attempts to modify browser security settings"
     severity = 3
-    # An administrator's script or an installer adds its site to the trusted ones as well: alone it makes no verdict of "banker"
-    confidence = 50
     categories = ["browser", "clickfraud", "banker"]
     authors = ["Kevin Ross", "Optiv"]
     minimum = "1.2"

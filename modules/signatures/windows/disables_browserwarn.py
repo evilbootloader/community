@@ -10,8 +10,6 @@ class DisablesBrowserWarn(SwitchedOff, Signature):
     name = "disables_browser_warn"
     description = "Attempts to disable browser security warnings"
     severity = 3
-    # A company's logon script does the same. Above 70 the category `banker` alone makes a report malicious
-    confidence = 60
     categories = ["generic", "banker", "clickfraud"]
     authors = ["Optiv", "Kevin Ross"]
     minimum = "1.2"

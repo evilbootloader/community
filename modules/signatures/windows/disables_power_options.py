@@ -14,10 +14,10 @@
 # along with this program.  If not, see <http://www.gnu.org/licenses/>.
 
 from lib.cuckoo.common.abstracts import Signature
-from modules.signatures.registry_utils import ShellPolicy
+from modules.signatures.registry_utils import SwitchedOff
 
 
-class DisablesPowerOptions(ShellPolicy, Signature):
+class DisablesPowerOptions(SwitchedOff, Signature):
     name = "disables_power_options"
     description = "Disables host Power options (shutdown, logoff, lock, change password)"
     severity = 3

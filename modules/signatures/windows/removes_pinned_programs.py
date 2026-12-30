@@ -14,10 +14,10 @@
 # along with this program.  If not, see <http://www.gnu.org/licenses/>.
 
 from lib.cuckoo.common.abstracts import Signature
-from modules.signatures.registry_utils import ShellPolicy
+from modules.signatures.registry_utils import SwitchedOff
 
 
-class RemovesPinnedPrograms(ShellPolicy, Signature):
+class RemovesPinnedPrograms(SwitchedOff, Signature):
     name = "removes_pinned_programs"
     description = "Removes Start menu and Taskbar pinned programs"
     severity = 2

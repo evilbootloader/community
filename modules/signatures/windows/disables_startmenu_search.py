@@ -14,10 +14,10 @@
 # along with this program.  If not, see <http://www.gnu.org/licenses/>.
 
 from lib.cuckoo.common.abstracts import Signature
-from modules.signatures.registry_utils import ShellPolicy
+from modules.signatures.registry_utils import SwitchedOff
 
 
-class DisablesStartMenuSearch(ShellPolicy, Signature):
+class DisablesStartMenuSearch(SwitchedOff, Signature):
     name = "disables_startmenu_search"
     description = "Disables host Start Menu search"
     severity = 2

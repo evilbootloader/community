@@ -14,10 +14,10 @@
 # along with this program.  If not, see <http://www.gnu.org/licenses/>.
 
 from lib.cuckoo.common.abstracts import Signature
-from modules.signatures.registry_utils import ShellPolicy
+from modules.signatures.registry_utils import SwitchedOff
 
 
-class RemovesNetworkingIcon(ShellPolicy, Signature):
+class RemovesNetworkingIcon(SwitchedOff, Signature):
     name = "removes_networking_icon"
     description = "Removes Networking icon from Start menu, Taskbar and notifications"
     severity = 2

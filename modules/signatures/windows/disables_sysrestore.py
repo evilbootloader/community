@@ -10,8 +10,6 @@ class DisablesSystemRestore(SwitchedOff, Signature):
     name = "disables_system_restore"
     description = "Attempts to disable System Restore"
     severity = 3
-    # A script that sets up a virtual machine does the same. Above 70 the category alone makes a report malicious
-    confidence = 60
     categories = ["ransomware"]
     authors = ["Kevin Ross"]
     minimum = "1.2"

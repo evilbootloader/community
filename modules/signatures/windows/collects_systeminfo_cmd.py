@@ -77,7 +77,7 @@ class SystemAccountDiscoveryCMD(Signature):
 class SystemNetworkDiscoveryCMD(Signature):
     name = "system_network_discovery_cmd"
     description = "Collects system network information via command line"
-    severity = 2  # as its neighbours: an administrator's batch file asks for the same
+    severity = 3
     categories = ["discovery"]
     authors = ["ditekshen"]
     minimum = "1.3"

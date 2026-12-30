@@ -87,14 +87,3 @@ class SwitchedOff:
 
     def on_complete(self):
         return self.run()
-
-
-class ShellPolicy(SwitchedOff):
-    """A policy that takes something from the shell. For the machine a script that sets up a kiosk or a terminal server writes the same, and
-    above 70 the category of these signatures alone makes a report malicious (scoring.py)."""
-
-    def on_complete(self):
-        matched = self.run()
-        if matched and not self.check_write_key(r"HKEY_(CURRENT_USER|USERS)\\.*\\Policies\\.*", regex=True):
-            self.confidence = min(self.confidence, 60)
-        return matched
