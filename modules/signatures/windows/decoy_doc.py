@@ -41,7 +41,8 @@ class DecoyDocument(Signature):
             "acrord64.exe",
         ]
         self.initialpath = None
-        initialproc = self.get_initial_process()
+        # The first process that is not sandboxd's own launch
+        initialproc = next((p for p in self.results.get("behavior", {}).get("processes", []) if not p.get("launcher")), None)
         if initialproc:
             self.initialpath = initialproc["module_path"].lower()
 

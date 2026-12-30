@@ -35,7 +35,8 @@ class CopiesSelf(Signature):
         created_copy = False
         # get the path of the initial monitored executable
         initialpath = None
-        initialproc = self.get_initial_process()
+        # (the first process that is not sandboxd's own launch)
+        initialproc = next((p for p in self.results.get("behavior", {}).get("processes", []) if not p.get("launcher")), None)
         if initialproc:
             initialpath = initialproc["module_path"].lower()
         target_sha1 = self.results.get("target", {})["file"]["sha1"]

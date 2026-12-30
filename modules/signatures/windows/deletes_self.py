@@ -36,10 +36,11 @@ class DeletesSelf(Signature):
 
     def __init__(self, *args, **kwargs):
         Signature.__init__(self, *args, **kwargs)
-        # get the path of the initial monitored executable
+        # get the path of the initial monitored executable: of the first
+        # process that is not sandboxd's own launch (`launcher`)
         self.initialpath = None
-        initialproc = self.get_initial_process()
-        if initialproc:
+        initialproc = next((p for p in self.results.get("behavior", {}).get("processes", []) if not p.get("launcher")), None)
+        if initialproc and initialproc["module_path"]:
             self.initialpath = initialproc["module_path"].lower()
 
     def on_call(self, call, process):
@@ -52,7 +53,7 @@ class DeletesSelf(Signature):
                 if self.pid:
                     self.mark_call()
                 return True
-        else:
+        elif self.initialpath:
             filename = self.get_argument(call, "ExistingFileName").lower()
             # here we treat any move from the original binary's location as a deletion, including
             # cases where the original containing directory has been moved
@@ -65,3 +66,20 @@ class DeletesSelf(Signature):
                 if self.pid:
                     self.mark_call()
                 return True
+
+    def on_complete(self):
+        # What none of the calls above shows: a deletion through the handle of
+        # the open file or by a system call of the sample's own, and the file
+        # of a script or a document, which a program of Windows runs. That one
+        # is known by its name; written again it was saved, not deleted.
+        summary = self.results.get("behavior", {}).get("summary", {})
+        name = (self.results.get("target", {}).get("file", {}).get("name") or "").lower()
+        if (self.initialpath or "").endswith("\\" + name):
+            name = ""
+        written = {path.lower() for path in summary.get("write_files", [])} if name else ()
+        for path in summary.get("delete_files", []):
+            lower = path.lower()
+            if lower == self.initialpath or (name and lower.endswith("\\" + name) and lower not in written):
+                self.data.append({"file": path})
+                return True
+        return False
