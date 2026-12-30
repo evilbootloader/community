@@ -520,7 +520,7 @@ class WiperFileEofTruncation(Signature):
     name = "wiper_file_eof_truncation"
     description = "Truncates files to zero bytes, indicative of wiper file destruction"
     severity = 3
-    confidence = 80
+    confidence = 70  # not Malicious by itself: an editor empties a file before it saves it
     categories = ["wiper", "impact"]
     authors = ["Kevin Ross"]
     minimum = "1.3"
@@ -528,47 +528,47 @@ class WiperFileEofTruncation(Signature):
     ttps = ["T1485", "T1561"]
     mbcs = ["OB0010", "E1485", "C0052"]
 
-    filter_apinames = set(["NtSetInformationFile"])
+    # The kernel's side: what an open found, and the size that a file is given
+    kernel_calls = True
+    filter_apinames = set(["NtCreateFile", "NtSetInformationFile"])
 
     def __init__(self, *args, **kwargs):
         Signature.__init__(self, *args, **kwargs)
-        self.target_class = 14
         self.noise_paths = [
             "\\windows\\",
             "\\program files\\",
-            "\\programdata\\microsoft\\",
-            "\\device\\",
+            "\\program files (x86)\\",
+            "\\programdata\\",
+            "\\appdata\\",
+            "\\temp\\",
         ]
-        self.truncated_files = []
-        self.threshold = 3
+        self.created_files = set()
+        self.truncated_files = set()
+        self.threshold = 10
 
     def on_call(self, call, process):
-        if not call["status"]:
+        if not call["status"] or call.get("plugin") != "filetracer":
             return None
 
-        try:
-            info_class = int(self.get_argument(call, "FileInformationClass") or 0)
-        except (ValueError, TypeError):
+        filepath = (self.get_argument(call, "HandleName") or self.get_argument(call, "FileName") or "").lower()
+        if call["syscall"] == "NtCreateFile":
+            if int(self.get_argument(call, "IoStatusBlock") or "0", 16) == 2:  # FILE_CREATED
+                self.created_files.add(filepath)
             return None
 
-        if info_class != self.target_class:
+        if self.get_argument(call, "Operation") != "FileEndOfFileInformation" or int(self.get_argument(call, "FileSize") or "1", 16):
             return None
 
-        filepath = self.get_argument(call, "HandleName") or ""
-        if not filepath:
-            return None
-
-        fl = filepath.lower()
-        if any(n in fl for n in self.noise_paths):
-            return None
-
-        file_info = self.get_argument(call, "FileInformation") or ""
-        # FileEndOfFileInformation is an 8-byte LARGE_INTEGER.
-        # Value of all nulls or \\x00 sequences = truncate to zero.
-        if file_info and file_info.replace("\\x00", "").replace("\\\\x00", "").strip():
+        if not filepath or filepath in self.created_files or any(n in filepath for n in self.noise_paths):
             return None
 
         if filepath not in self.truncated_files:
-            self.truncated_files.append(filepath)
-            if self.pid:
+            self.truncated_files.add(filepath)
+            if len(self.truncated_files) <= 10:
                 self.mark_call()
+
+    def on_complete(self):
+        if len(self.truncated_files) > self.threshold:
+            self.data.append({"files_truncated": len(self.truncated_files)})
+            return True
+        return False
