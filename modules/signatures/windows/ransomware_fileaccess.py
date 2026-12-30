@@ -116,7 +116,9 @@ class MassFileModificationAccess(Signature):
         if isinstance(filepath, str) and "\\" in filepath:
             filepath_lower = filepath.lower()
             # Ignore raw devices, named pipes, and typical volume queries
-            if "\\??\\" in filepath_lower or r"\\device\\" in filepath_lower:
+            if "\\??\\" in filepath_lower:
+                return
+            if filepath_lower.startswith("\\device\\") and not filepath_lower.startswith("\\device\\harddisk"):
                 return
             # DeleteFile and MoveFile open every file this way: an installer
             # that clears its temporary files, a browser its cache. What is
