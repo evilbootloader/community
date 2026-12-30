@@ -278,7 +278,9 @@ class CapabilitiesAbuse(KernelSignature):
 class ContainerEscape(PathSignature):
     """Ways out of a container to the host: the cgroup v1 release_agent,
     the host's namespaces entered through PID 1, the host's disk mounted,
-    its root reached through /proc/1/root."""
+    its root reached through /proc/1/root: written below, or made the root
+    or the working directory. (A look at it is systemctl's and a package
+    script's, to know whether they are in a chroot.)"""
 
     name = "linux_container_escape"
     description = "Attempts to escape a container to the host (release_agent, host namespaces, host disk)"
@@ -292,7 +294,19 @@ class ContainerEscape(PathSignature):
     commands = (r"(?<!\S)(?!-)\S*nsenter\s+(?:-\S+\s+)*-t\s*1\b", r"docker\s+run\s+.*(?:--privileged|-v\s+/:/|--pid=host|--net=host)",
                 r"(?:ctr|crictl|nerdctl)\s+.*(?:--privileged|run)\b.*/:/", r"chroot\s+/(?:host|mnt|hostfs)\b",
                 r"mount\s+/dev/(?:sd|vd|nvme|xvd)\S*\s+/\S+", r"kubectl\s+.*(?:exec|run)\b.*--privileged")
+    _INIT_ROOT = re.compile(r"/proc/1/(?:root|cwd)(?:/|$)")
 
+    def __init__(self, *args, **kwargs):
+        PathSignature.__init__(self, *args, **kwargs)
+        self.filter_apinames = self.filter_apinames | {"chroot", "chdir"}
+
+    def on_call(self, call, process):
+        if name(call) in ("chroot", "chdir"):
+            path = posixpath.normpath(str(arg(call, "path") or ""))
+            if ok(call) and any(self._INIT_ROOT.match(p) for p in (path, path_of(call) or "")):
+                self.hit({name(call): path, "process": label(process)})
+            return None
+        return PathSignature.on_call(self, call, process)
 
 
 class PolkitDbusExploit(CommandSignature):
