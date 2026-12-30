@@ -909,7 +909,9 @@ class ExecutableMappingFromTemp(KernelSignature):
 
 class ProcessHidingBindMount(KernelSignature):
     """A bind mount over /proc/<pid> hides that process from ps and every
-    /proc reader; remounting /proc with hidepid hides all but one's own."""
+    /proc reader; remounting /proc with hidepid hides all but one's own. The
+    mount point is a name like any other: from a directory on, or with `..`.
+    A bare number counts where the trace does not say the directory."""
 
     name = "linux_process_hiding_mount"
     description = "Hides processes by mounting over /proc/<pid> or remounting /proc with hidepid"
@@ -917,8 +919,8 @@ class ProcessHidingBindMount(KernelSignature):
     confidence = 80
     categories = ["stealth", "rootkit"]
     ttps = ["T1564", "T1564.013"]
-    filter_apinames = {"mount", "do_execveat_common"}
-    _TARGET = compile_all((r"^/proc/\d+/?$",))
+    filter_apinames = {"mount", "move_mount", "do_execveat_common"}
+    _TARGET = compile_all((r"^/+proc/(?:\d+|self)$", r"^\d+$"))
     _COMMANDS = compile_all((r"mount\s+.*(?<!\S)(?:--bind|-o\s*\S*bind|--rbind)\s+\S+\s+/proc/\d+",
                              r"mount\s+.*(?:(?<!\S)(?>\S*?-o)|-o(?=\s))\s*\S*hidepid=", r"mount\s+.*remount.*hidepid"))
 
@@ -928,10 +930,10 @@ class ProcessHidingBindMount(KernelSignature):
             if any_match(self._COMMANDS, info["cmdline"]):
                 self.hit({"command": info["cmdline"], "process": label(process)})
             return None
-        target = str(arg(call, "target") or "")
+        target = resolve(str(arg(call, "target", "to_path") or ""), call.get("cwd"))
         flags = to_int(arg(call, "mountflags")) or 0
-        if any_match(self._TARGET, target) or (target.rstrip("/") == "/proc" and flags & MS_BIND == 0 and flags & 0x20):
-            self.hit({"mount": "{} on {}".format(arg(call, "source"), target), "flags": hex(flags),
+        if any_match(self._TARGET, target) or (target.lstrip("/") == "proc" and flags & MS_BIND == 0 and flags & 0x20):
+            self.hit({"mount": "{} on {}".format(arg(call, "source", "from_path"), target), "flags": hex(flags),
                       "process": label(process)})
         return None
 
