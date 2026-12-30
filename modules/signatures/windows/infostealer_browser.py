@@ -26,31 +26,28 @@ class BrowserStealer(Signature):
     categories = ["infostealer"]
     authors = ["nex", "Optiv"]
     minimum = "1.2"
-    evented = True
     ttps = ["T1081", "T1503"]  # MITRE v6
     ttps += ["T1003", "T1005"]  # MITRE v6,7,8
     ttps += ["T1552", "T1552.001", "T1555", "T1555.003"]  # MITRE v7,8
     mbcs = ["OB0005"]
     mbcs += ["OC0001", "C0051"]  # micro-behaviour
 
-    filter_apinames = set(["NtQueryAttributesFile", "CopyFileA", "CopyFileW", "CopyFileExW"])
+    # Their own profiles, and each other's on the first run
+    browsers = ("iexplore.exe", "firefox.exe", "chrome.exe", "msedge.exe", "brave.exe", "opera.exe")
 
     def __init__(self, *args, **kwargs):
         Signature.__init__(self, *args, **kwargs)
         self.MALICIOUS_ARTIFACTS_THRESHOLD = 3
-        self.artifacts_counter = 0
-        self.filematches = set()
-        self.saw_stealer = False
         self.indicators = [
             # Firefox
-            re.compile(r".*\\Mozilla\\Firefox\\Profiles\\.*\\.default\\signons\.sqlite$", re.I),
-            re.compile(r".*\\Mozilla\\Firefox\\Profiles\\.*\\.default\\cookies\.sqlite$", re.I),
-            re.compile(r".*\\Mozilla\\Firefox\\Profiles\\.*\\.default\\secmod\.db$", re.I),
-            re.compile(r".*\\Mozilla\\Firefox\\Profiles\\.*\\.default\\cert8\.db$", re.I),
-            re.compile(r".*\\Mozilla\\Firefox\\Profiles\\.*\\.default\\key3\.db$", re.I),
-            re.compile(r".*\\Mozilla\\Firefox\\Profiles\\.*\\.default\\places\.sqlite$", re.I),
-            re.compile(r".*\\Mozilla\\Firefox\\Profiles\\.*\\.default\\logins\.json$", re.I),
-            re.compile(r".*\\Mozilla\\Firefox\\Profiles\\.*\\.default\\formhistory\.sqlite$", re.I),
+            re.compile(r".*\\Mozilla\\Firefox\\Profiles\\[^\\]+\\signons\.sqlite$", re.I),
+            re.compile(r".*\\Mozilla\\Firefox\\Profiles\\[^\\]+\\cookies\.sqlite$", re.I),
+            re.compile(r".*\\Mozilla\\Firefox\\Profiles\\[^\\]+\\secmod\.db$", re.I),
+            re.compile(r".*\\Mozilla\\Firefox\\Profiles\\[^\\]+\\cert[89]\.db$", re.I),
+            re.compile(r".*\\Mozilla\\Firefox\\Profiles\\[^\\]+\\key[34]\.db$", re.I),
+            re.compile(r".*\\Mozilla\\Firefox\\Profiles\\[^\\]+\\places\.sqlite$", re.I),
+            re.compile(r".*\\Mozilla\\Firefox\\Profiles\\[^\\]+\\logins\.json$", re.I),
+            re.compile(r".*\\Mozilla\\Firefox\\Profiles\\[^\\]+\\formhistory\.sqlite$", re.I),
             # Internet Explorer/Edge
             re.compile(r".*\\History\\History.IE5\\index\.dat$", re.I),
             re.compile(r".*\\Cookies\\.*", re.I),
@@ -93,34 +90,22 @@ class BrowserStealer(Signature):
             re.compile(r".*\\AppData\\Local\\.*\\YandexBrowser\\User Data\\Default\\.*", re.I),
         ]
 
-    def on_call(self, call, process):
-        # If the current process appears to be a browser, continue.
-        # TODO: implement better checks here -- the malware can be named whatever it wants or can
-        # inject into browser processes
-        if process["process_name"].lower() in ("iexplore.exe", "firefox.exe", "chrome.exe"):
-            return None
+    def run(self):
+        filematches = set()
+        # The kernel's side of it: a file opened in place, copied, or looked for, by a library's call or by the sample's own
+        summary = self.results.get("behavior", {}).get("summary", {})
+        for process in self.results.get("behavior", {}).get("processes", []):
+            if self.is_installed_program(process, self.browsers):
+                continue
+            seqid = process.get("seqid")
+            key = "pid:%s" % process.get("process_id") if seqid is None else str(seqid)
+            for filename in summary.get("by_process", {}).get(key, {}).get("read_files", []):
+                # A profile's path is short, and a sample's can be made for these patterns to take long over
+                if len(filename) <= 1024 and any(indicator.match(filename) for indicator in self.indicators):
+                    filematches.add(filename)
 
-        filename = None
-        if call["api"] == "NtReadFile":
-            filename = self.get_argument(call, "HandleName")
-        elif call["api"] == "NtQueryAttributesFile":
-            filename = self.get_argument(call, "FileName")
-        else:
-            filename = self.get_argument(call, "ExistingFileName")
-        if not filename:
-            return None
-
-        for indicator in self.indicators:
-            if indicator.match(filename):
-                self.filematches.add(filename)
-                if self.pid:
-                    self.mark_call()
-                self.saw_stealer = True
-                self.artifacts_counter += 1
-
-    def on_complete(self):
-        if self.artifacts_counter >= self.MALICIOUS_ARTIFACTS_THRESHOLD:
-            for file in self.filematches:
-                self.data.append({"file": file})
-            return self.saw_stealer
-        return False
+        if len(filematches) < self.MALICIOUS_ARTIFACTS_THRESHOLD:
+            return False
+        for file in sorted(filematches):
+            self.data.append({"file": file})
+        return True

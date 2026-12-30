@@ -18,12 +18,12 @@ class InfostealerBrowserPassword(Signature):
     ttps += ["T1552", "T1552.001", "T1555", "T1555.003"]  # MITRE v7,8
     mbcs = ["OB0005", "OC0003"]
 
-    filter_apinames = set(["LdrGetProcedureAddress", "NtReadFile"])
+    # What GetProcAddress calls since Windows 8 is the second
+    filter_apinames = set(["LdrGetProcedureAddress", "LdrGetProcedureAddressForCaller"])
 
     def __init__(self, *args, **kwargs):
         Signature.__init__(self, *args, **kwargs)
         self.pidTrack = dict()
-        self.readsSqlite = set()
         self.suspicious = [
             "PK11_CheckUserPassword",
             "PK11_Authenticate",
@@ -31,8 +31,8 @@ class InfostealerBrowserPassword(Signature):
         ]
 
     def on_call(self, call, process):
-        if call["api"] == "LdrGetProcedureAddress":
-            api = self.get_argument(call, "FunctionName")
+        if call["api"] in self.filter_apinames:
+            api = self.get_argument(call, "FunctionName") or self.get_argument(call, "ProcedureName")
             if api:
                 pid = process["process_id"]
                 if api in self.suspicious:
@@ -50,18 +50,23 @@ class InfostealerBrowserPassword(Signature):
                     if self.pid:
                         self.mark_call()
 
-        elif call["api"] == "NtReadFile":
-            buf = self.get_argument(call, "Buffer")
-            if buf and "sqlite format" in buf.lower():
-                self.readsSqlite.add(process["process_id"])
-                if self.pid:
-                    self.mark_call()
+    # Where Firefox and Thunderbird, whose functions these are, keep passwords and their keys
+    stores = ("\\logins.json", "\\signons.sqlite", "\\key3.db", "\\key4.db")
+
+    def reads_store(self, pid):
+        summary = self.results.get("behavior", {}).get("summary", {})
+        for process in self.results.get("behavior", {}).get("processes", []):
+            if process["process_id"] == pid:
+                key = "pid:%s" % pid if process.get("seqid") is None else str(process["seqid"])
+                if any(f.lower().endswith(self.stores) for f in summary.get("by_process", {}).get(key, {}).get("read_files", [])):
+                    return True
+        return False
 
     def on_complete(self):
         ret = False
         for pid in self.pidTrack:
             if len(self.pidTrack[pid]) == 4:
-                if pid in self.readsSqlite:
+                if self.reads_store(pid):
                     ret = True
                     self.data.append({"process": "{0} ({1})".format(self.get_name_from_pid(str(pid)), pid)})
 

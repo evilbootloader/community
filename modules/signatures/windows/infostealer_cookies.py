@@ -15,6 +15,8 @@
 
 from lib.cuckoo.common.abstracts import Signature
 
+from modules.signatures.utils import re
+
 
 class CookiesStealer(Signature):
     name = "infostealer_cookies"
@@ -23,48 +25,38 @@ class CookiesStealer(Signature):
     categories = ["infostealer"]
     authors = ["bartblaze"]
     minimum = "0.5"
-    evented = True
     ttps = ["T1539"]  # MITRE v6,7,8
 
-    filter_apinames = set(["NtQueryAttributesFile"])
+    browsers = ("chrome.exe", "firefox.exe", "iexplore.exe", "opera.exe", "msedge.exe", "brave.exe", "acrobat.exe", "excel.exe", "winword.exe")
 
     def __init__(self, *args, **kwargs):
         Signature.__init__(self, *args, **kwargs)
-        self.data = []
         self.indicators = (
             r".*\\Chromium\\User Data\\.*\\Cookies$",
             r".*\\Google\\Chrome\\User Data\\.*\\Cookies$",
-            r".*\\Microsoft\\Windows\\INetCookies$",
-            r"(?>.*?\\Packages\\)(?>.*?\\AC\\).*\\MicrosoftEdge\\Cookies$",
+            r".*\\Microsoft\\Edge\\User Data\\.*\\Cookies$",
+            r".*\\Packages\\[^\\]+\\AC\\(?:[^\\]+\\)?MicrosoftEdge\\Cookies$",
             r".*\\UCBrowser\\User Data_i18n\\.*\\Cookies.9$",
             r".*\\Yandex\\YandexBrowser\\User Data\\.*\\Cookies$",
             r".*\\Apple Computer\\Safari\\Cookies\\Cookies.binarycookies$",
-            r".*\\Microsoft\\Windows\\Cookies$",
             r".*\\Mozilla\\Firefox\\Profiles\\.*\\cookies.sqlite$",
             r".*\\Opera Software\\Opera Stable\\Cookies$",
             r".*\\Brave-Browser\\User Data\\.*\\Cookies$",
         )
-        self.safe_indicators = [
-            "chrome.exe",
-            "firefox.exe",
-            "opera.exe",
-            "msedge.exe",
-            "acrobat.exe",
-            "excel.exe",
-            "winword.exe",
-        ]
 
-    def on_call(self, call, process):
-        pname = process["process_name"].lower()
-        if pname in self.safe_indicators:
-            return False
-        else:
-            for indicator in self.indicators:
-                match = self.check_argument_call(
-                    call, pattern=indicator, api="NtQueryAttributesFile", category="filesystem", regex=True
-                )
-                if match:
-                    self.add_match(process, "file", match)
+    def run(self):
+        # The kernel's side of it: a file opened in place, copied, or looked for, by a library's call or by the sample's own
+        summary = self.results.get("behavior", {}).get("summary", {})
+        for process in self.results.get("behavior", {}).get("processes", []):
+            if self.is_installed_program(process, self.browsers):
+                continue
+            seqid = process.get("seqid")
+            key = "pid:%s" % process.get("process_id") if seqid is None else str(seqid)
+            for filename in summary.get("by_process", {}).get(key, {}).get("read_files", []):
+                # A profile's path is short, and a sample's can be made for these patterns to take long over
+                if len(filename) > 1024 or "cookies" not in filename.lower().rpartition("\\")[2]:
+                    continue
+                if any(re.match(indicator, filename, re.I | re.S) for indicator in self.indicators):
+                    self.add_match(process, "file", filename)
 
-    def on_complete(self):
         return self.has_matches()
