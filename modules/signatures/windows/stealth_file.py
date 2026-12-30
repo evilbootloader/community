@@ -2,8 +2,6 @@
 # This file is part of Cuckoo Sandbox - http://www.cuckoosandbox.org
 # See the file 'docs/LICENSE' for copying permission.
 
-import struct
-
 from lib.cuckoo.common.abstracts import Signature
 
 from modules.signatures.utils import re
@@ -23,71 +21,36 @@ class StealthFile(Signature):
     mbcs = ["OB0006", "F0005"]
     mbcs += ["OC0001", "C0016"]  # micro-behaviour
 
-    filter_apinames = set(["NtCreateFile", "NtDuplicateObject", "NtOpenFile", "NtClose", "NtSetInformationFile"])
+    # The kernel's side: what NtSetInformationFile sets is a pointer in the call, and filetracer's record has the attributes and the name
+    kernel_calls = True
+
+    filter_apinames = set(["NtCreateFile", "NtSetInformationFile"])
     filter_analysistypes = set(["file"])
 
     def __init__(self, *args, **kwargs):
         Signature.__init__(self, *args, **kwargs)
-        self.handles = dict()
-        self.lastprocess = 0
         self.stealth_files = []
+        self.created_hidden = False
         self.is_office = False
         office_pkgs = ["ppt", "doc", "xls", "eml"]
         if any(e in self.results["info"]["package"] for e in office_pkgs):
             self.is_office = True
 
     def on_call(self, call, process):
-        BasicFileInformation = 4
-
-        if process is not self.lastprocess:
-            self.handles = dict()
-            self.lastprocess = process
-
-        if call["api"] == "NtDuplicateObject" and call["status"]:
-            tgtarg = self.get_argument(call, "TargetHandle")
-            if tgtarg:
-                srchandle = int(self.get_argument(call, "SourceHandle"), 16)
-                tgthandle = int(tgtarg, 16)
-                if srchandle in self.handles:
-                    self.handles[tgthandle] = self.handles[srchandle]
-        elif (call["api"] == "NtOpenFile" or call["api"] == "NtCreateFile") and call["status"]:
-            handle = int(self.get_argument(call, "FileHandle"), 16)
-            filename = self.get_argument(call, "FileName")
-            if handle not in self.handles:
-                self.handles[handle] = filename
-        elif call["api"] == "NtClose":
-            handle = int(self.get_argument(call, "Handle"), 16)
-            self.handles.pop(handle, None)
-        if call["api"] == "NtCreateFile" and call["status"]:
-            disp = int(self.get_argument(call, "CreateDisposition"), 10)
-            attrib = int(self.get_argument(call, "FileAttributes"), 16)
+        attributes = self.get_argument(call, "FileAttributes") or ""
+        # SYSTEM or HIDDEN
+        if not call["status"] or not attributes.startswith("0x") or not int(attributes, 16) & 6:
+            return None
+        if call["syscall"] == "NtCreateFile":
             # FILE_OPEN / FILE_OPEN_IF
-            if disp != 1 and disp != 3:
-                # SYSTEM or HIDDEN
-                if attrib & 4 or attrib & 2:
-                    filename = self.get_argument(call, "FileName")
-                    if filename not in self.stealth_files:
-                        self.stealth_files.append(filename)
-                        if self.pid:
-                            self.mark_call()
-        elif call["api"] == "NtSetInformationFile":
-            handle = int(self.get_argument(call, "FileHandle"), 16)
-            settype = int(self.get_argument(call, "FileInformationClass"), 10)
-            if settype == BasicFileInformation:
-                attrib = 0
-                try:
-                    crt, lat, lwt, cht, attrib = struct.unpack_from("QQQQI", self.get_raw_argument(call, "FileInformation"))
-                except:
-                    pass
-                if attrib & 4 or attrib & 2:
-                    if handle in self.handles:
-                        if self.handles[handle] not in self.stealth_files:
-                            self.stealth_files.append(self.handles[handle])
-                            if self.pid:
-                                self.mark_call()
-                    # else:
-                    #    if "UNKNOWN" not in self.stealth_files:
-                    #        self.stealth_files.append("UNKNOWN")
+            if self.get_argument(call, "CreateDisposition") in ("1", "3"):
+                return None
+            self.created_hidden = True
+        filename = self.get_argument(call, "FileName")
+        if filename and filename not in self.stealth_files:
+            self.stealth_files.append(filename)
+            if self.pid:
+                self.mark_call()
 
         return None
 
@@ -117,7 +80,7 @@ class StealthFile(Signature):
             r"^[A-Z]?:\\Users\\[^\\]+\\AppData\\Local\\Microsoft\\Feeds\\.*",
             r"^[A-Z]?:\\Users\\[^\\]+\\AppData\\Local\\Microsoft\\Feeds Cache\\$",
             r"^[A-Z]?:\\Users\\[^\\]+\\AppData\\Local\\Microsoft\\Feeds Cache\\index\.dat$",
-            r"^[A-Z]?:\\Users\\[^\\]+\\AppData\\Roaming\\Microsoft\\Templates\\~\$Normal\.dotm",
+            r"^[A-Z]?:\\Users\\[^\\]+\\AppData\\Roaming\\Microsoft\\Templates\\~\$Normal\.dotm$",
             r"^[A-Z]?:\\Users\\[^\\]+\\AppData\\Roaming\\Microsoft\\Windows\\IETldCache\\$",
             r"^[A-Z]?:\\Users\\[^\\]+\\AppData\\Roaming\\Microsoft\\Windows\\IETldCache\\index\.dat$",
             r"^[A-Z]?:\\Users\\[^\\]+\\AppData\\Roaming\\Microsoft\\Windows\\IECompatUACache\\Low$",
@@ -133,7 +96,7 @@ class StealthFile(Signature):
             r"^[A-Z]?:\\Users\\[^\\]+\\AppData\\Local\\Microsoft\\Windows\\History\\History\.IE5\\$",
             r"^[A-Z]?:\\Users\\[^\\]+\\AppData\\Local\\Microsoft\\Windows\\History\\History\.IE5\\MSHist[0-9]+\\$",
             r"^[A-Z]?:\\Users\\[^\\]+\\AppData\\Local\\Microsoft\\Windows\\History\\History\.IE5\\MSHist[0-9]+\\index\.dat$",
-            r"^[A-Z]?:\\Users\\[^\\]+\\AppData\\Local\\Temp\\[^\\]+\.(xls|xlsx|doc|docx|ppt|pttx)",
+            r"^[A-Z]?:\\Users\\[^\\]+\\AppData\\Local\\Temp\\[^\\]+\.(xls|xlsx|doc|docx|ppt|pptx)$",
         ]
         url_whitelist = [
             r"^[A-Z]?:\\Users\\[^\\]+\\AppData\\Roaming\\Microsoft\\Windows\\Recent\\CustomDestinations\\.*\.customDestinations.*\.TMP$",
@@ -150,16 +113,22 @@ class StealthFile(Signature):
         for hfile in self.stealth_files:
             addit = True
             for entry in whitelists:
-                if re.match(entry, hfile, re.IGNORECASE):
+                if re.match(entry, hfile, re.IGNORECASE | re.DOTALL):
                     addit = False
 
             if self.is_office and target_name and not hfile.endswith("\\"):
-                fname = hfile.split("\\")[-1][2:].replace("(", "_").replace(")", "_")
-                if fname == target_name or fname in target_name:
+                # Office's lock file: ~$ before the name, or in place of its first characters
+                lock, fname = hfile.split("\\")[-1][:2], hfile.split("\\")[-1][2:].replace("(", "_").replace(")", "_")
+                if lock == "~$" and fname and target_name.endswith(fname) and len(target_name) - len(fname) <= 2:
                     addit = False
 
             if addit:
                 saw_stealth = True
                 self.data.append({"file": hfile})
+
+        # Git, setups and players hide a folder or a file of data of theirs, with SetFileAttributes
+        program = r".*\.(exe|dll|scr|com|pif|sys|cpl|msi|bat|cmd|ps1|vbs|vbe|js|jse|wsf|hta|lnk|jar)$"
+        if not self.created_hidden and not any(re.match(program, d["file"], re.IGNORECASE | re.DOTALL) for d in self.data if "file" in d):
+            self.severity = 1
 
         return saw_stealth
