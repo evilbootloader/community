@@ -636,11 +636,12 @@ def ip_kind(text):
     """"loopback", "unspecified", "private", "linklocal", "multicast",
     "public" or None. 0.0.0.0 and :: are "unspecified": bound to, every
     address of the host, the reachable ones included; connected to, the
-    host itself."""
+    host itself. ::ffff:8.8.8.8 is 8.8.8.8, by an IPv6 socket."""
     try:
         ip = ipaddress.ip_address(str(text))
     except ValueError:
         return None
+    ip = getattr(ip, "ipv4_mapped", None) or ip
     if ip.is_unspecified:
         return "unspecified"
     if ip.is_loopback:
@@ -654,13 +655,24 @@ def ip_kind(text):
     return "public"
 
 
+def _plain(address):
+    """An address as the lists have it: an IPv4 one that an IPv6 socket was
+    given (::ffff:8.8.8.8) without what that puts before it."""
+    if not isinstance(address, str) or not address.lower().startswith("::ffff:"):
+        return address
+    try:
+        return str(ipaddress.IPv6Address(address).ipv4_mapped or address)
+    except ValueError:
+        return address
+
+
 def endpoint(call):
     """unixsocketmon's endpoint of a call: (protocol, remote ip, remote port,
     local ip, local port), or None for another plugin's call."""
     if plugin(call) != "unixsocketmon" or "remoteip" not in call and "localip" not in call:
         return None
-    return (str(call.get("protocol") or "").upper(), call.get("remoteip"), to_int(call.get("remoteport")),
-            call.get("localip"), to_int(call.get("localport")))
+    return (str(call.get("protocol") or "").upper(), _plain(call.get("remoteip")), to_int(call.get("remoteport")),
+            _plain(call.get("localip")), to_int(call.get("localport")))
 
 
 # Of one message no more is printed (--unixsocketmon-max-size-print, sandboxd/guests.py)
@@ -685,7 +697,9 @@ def payload(call):
 
 
 def dns_query_name(data, tcp=False):
-    """The name a DNS query asks for, from its wire bytes; None if not one."""
+    """The name a DNS query asks for and its type, from its wire bytes; None
+    if not one. A label may have any byte (RFC 2181, 11), and a tunnel's has:
+    what is not printable is written \\ddd, as dig does."""
     if tcp:
         data = data[2:]
     if len(data) < 17:
@@ -700,10 +714,7 @@ def dns_query_name(data, tcp=False):
             break
         if length > 63 or i + 1 + length > len(data):
             return None
-        label = data[i + 1:i + 1 + length]
-        if not all(32 < c < 127 for c in label):
-            return None
-        labels.append(label.decode("ascii"))
+        labels.append("".join(chr(c) if 32 < c < 127 else "\\{:03d}".format(c) for c in data[i + 1:i + 1 + length]))
         i += 1 + length
     else:
         return None
