@@ -3,9 +3,10 @@
 # See the file 'docs/LICENSE' for copying permission.
 
 from lib.cuckoo.common.abstracts import Signature
+from modules.signatures.registry_utils import SwitchedOff
 
 
-class DisablesWindowsUpdate(Signature):
+class DisablesWindowsUpdate(SwitchedOff, Signature):
     name = "disables_windowsupdate"
     description = "Attempts to disable Windows Auto Updates"
     severity = 3
@@ -18,7 +19,7 @@ class DisablesWindowsUpdate(Signature):
 
     def run(self):
         if self.check_write_key(
-            pattern=r".*\\SOFTWARE\\(Wow6432Node\\)?Policies\\Microsoft\\Windows\\WindowsUpdate\\(AU\\NoAutoUpdate|Auto\\ Update\\AUOptions)$",
+            pattern=r".*\\SOFTWARE\\(Wow6432Node\\)?(Policies\\Microsoft\\Windows\\WindowsUpdate\\AU\\(NoAutoUpdate|AUOptions)|Microsoft\\Windows\\CurrentVersion\\WindowsUpdate\\Auto Update\\AUOptions)$",
             regex=True,
         ):
             return True

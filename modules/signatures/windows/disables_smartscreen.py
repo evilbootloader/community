@@ -14,9 +14,10 @@
 # along with this program.  If not, see <http://www.gnu.org/licenses/>.
 
 from lib.cuckoo.common.abstracts import Signature
+from modules.signatures.registry_utils import SwitchedOff
 
 
-class DisablesSmartScreen(Signature):
+class DisablesSmartScreen(SwitchedOff, Signature):
     name = "disables_smartscreen"
     description = "Modifies or disables Windows SmartScreen"
     severity = 3
@@ -33,9 +34,9 @@ class DisablesSmartScreen(Signature):
         re_match = False
         cmd_match = False
         indicators = (
-            r".*\\\\Windows\\\\CurrentVersion\\\\explorer\\\\SmartScreenEnabled$",
-            r".*\\\\Windows\\\\CurrentVersion\\\\AppHost\\\\SmartScreenEnabled$",
-            r".*\\\\MicrosoftEdge\\\\PhishingFilter$",
+            r".*\\Windows\\CurrentVersion\\explorer\\SmartScreenEnabled$",
+            r".*\\Windows\\CurrentVersion\\AppHost\\(SmartScreenEnabled|EnableWebContentEvaluation)$",
+            r".*\\MicrosoftEdge\\PhishingFilter\\EnabledV9$",
         )
 
         for indicator in indicators:

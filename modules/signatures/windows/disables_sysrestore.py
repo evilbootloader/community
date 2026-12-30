@@ -3,9 +3,10 @@
 # See the file 'docs/LICENSE' for copying permission.
 
 from lib.cuckoo.common.abstracts import Signature
+from modules.signatures.registry_utils import SwitchedOff
 
 
-class DisablesSystemRestore(Signature):
+class DisablesSystemRestore(SwitchedOff, Signature):
     name = "disables_system_restore"
     description = "Attempts to disable System Restore"
     severity = 3
@@ -18,9 +19,9 @@ class DisablesSystemRestore(Signature):
 
     def run(self):
         keys = (
-            r".*\\SOFTWARE\\(Wow6432Node\\)?Microsoft\\Windows\\ NT\\CurrentVersion\\SystemRestore\\DisableSR$",
-            r".*\\SOFTWARE\\(Wow6432Node\\)?Policies\\Microsoft\\Windows\\ NT\\SystemRestore\\DisableSR$",
-            r".*\\SOFTWARE\\(Wow6432Node\\)?Policies\\Microsoft\\Windows\\ NT\\SystemRestore\\DisableConfig$",
+            r".*\\SOFTWARE\\(Wow6432Node\\)?Microsoft\\Windows NT\\CurrentVersion\\SystemRestore\\DisableSR$",
+            r".*\\SOFTWARE\\(Wow6432Node\\)?Policies\\Microsoft\\Windows NT\\SystemRestore\\DisableSR$",
+            r".*\\SOFTWARE\\(Wow6432Node\\)?Policies\\Microsoft\\Windows NT\\SystemRestore\\DisableConfig$",
         )
         for check in keys:
             if self.check_write_key(pattern=check, regex=True):

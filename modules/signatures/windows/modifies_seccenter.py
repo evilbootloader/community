@@ -3,9 +3,10 @@
 # See the file 'docs/LICENSE' for copying permission.
 
 from lib.cuckoo.common.abstracts import Signature
+from modules.signatures.registry_utils import SwitchedOff
 
 
-class ModifySecurityCenterWarnings(Signature):
+class ModifySecurityCenterWarnings(SwitchedOff, Signature):
     name = "modify_security_center_warnings"
     description = "Attempts to modify or disable Security Center warnings"
     severity = 3
@@ -19,8 +20,8 @@ class ModifySecurityCenterWarnings(Signature):
 
     def run(self):
         indicators = (
-            r".*\\SOFTWARE\\(Wow6432Node\\)?Microsoft\\Security\\ Center\\.*",
-            r".*\\SOFTWARE\\(Wow6432Node\\)?Policies\\Microsoft\\Windows\\ NT\\Security\\ Center\\.*",
+            r".*\\SOFTWARE\\(Wow6432Node\\)?Microsoft\\Security Center\\.*",
+            r".*\\SOFTWARE\\(Wow6432Node\\)?Policies\\Microsoft\\Windows NT\\Security Center\\.*",
             r".*\\SOFTWARE\\(Wow6432Node\\)?Microsoft\\Windows\\CurrentVersion\\explorer\\ShellServiceObjects\\{FD6905CE-952F-41F1-9A6F-135D9C6622CC}$",
         )
         for indicator in indicators:

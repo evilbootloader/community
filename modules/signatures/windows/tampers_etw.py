@@ -14,9 +14,10 @@
 # along with this program.  If not, see <http://www.gnu.org/licenses/>.
 
 from lib.cuckoo.common.abstracts import Signature
+from modules.signatures.registry_utils import SwitchedOff
 
 
-class TampersETW(Signature):
+class TampersETW(SwitchedOff, Signature):
     name = "tampers_etw"
     description = "Tampers with ETW"
     severity = 3
@@ -31,7 +32,7 @@ class TampersETW(Signature):
 
     def run(self):
         reg_indicators = (
-            r"HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Microsoft\.NETFramework\\ETWEnabled",
+            r"HKEY_LOCAL_MACHINE\\SOFTWARE\\(Wow6432Node\\)?Microsoft\\\.NETFramework\\ETWEnabled",
             r"HKEY_CURRENT_USER\\Environment\\COMPlus_ETWEnabled",
             r"HKEY_LOCAL_MACHINE\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Environment\\COMPlus_ETWEnabled",
         )

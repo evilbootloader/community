@@ -14,9 +14,10 @@
 # along with this program.  If not, see <http://www.gnu.org/licenses/>.
 
 from lib.cuckoo.common.abstracts import Signature
+from modules.signatures.registry_utils import SwitchedOff
 
 
-class DisablesWindowsFileProtection(Signature):
+class DisablesWindowsFileProtection(SwitchedOff, Signature):
     name = "disables_windows_file_protection"
     description = "Attempts to disable Windows File Protection aka System File Checker."
     severity = 3
@@ -29,8 +30,8 @@ class DisablesWindowsFileProtection(Signature):
         ret = False
 
         keys = (
-            r".*\\Microsoft\\Windows\\ NT\\CurrentVersion\\Winlogon\\SFCDisable$",
-            r".*\\Microsoft\\Windows\\ NT\\CurrentVersion\\Winlogon\\SFCScan$",
+            r".*\\Microsoft\\Windows NT\\CurrentVersion\\Winlogon\\SFCDisable$",
+            r".*\\Microsoft\\Windows NT\\CurrentVersion\\Winlogon\\SFCScan$",
         )
 
         for check in keys:

@@ -3,9 +3,10 @@
 # See the file 'docs/LICENSE' for copying permission.
 
 from lib.cuckoo.common.abstracts import Signature
+from modules.signatures.registry_utils import DEFENDER_OFF, SwitchedOff
 
 
-class DisablesSecurity(Signature):
+class DisablesSecurity(SwitchedOff, Signature):
     name = "disables_security"
     description = "Disables Windows Security features"
     severity = 3
@@ -24,52 +25,48 @@ class DisablesSecurity(Signature):
                 "attempts to disable user access control",
             ),
             (
-                r"HKEY_LOCAL_MACHINE\\SOFTWARE\\(Wow6432Node\\)?Microsoft\\Security\\ Center\\AntiVirusOverride",
+                r"HKEY_LOCAL_MACHINE\\SOFTWARE\\(Wow6432Node\\)?Microsoft\\Security Center\\AntiVirusOverride",
                 "attempts to disable antivirus notifications",
             ),
             (
-                r"HKEY_LOCAL_MACHINE\\SOFTWARE\\(Wow6432Node\\)?Microsoft\\Security\\ Center\\AntiVirusDisableNotify",
+                r"HKEY_LOCAL_MACHINE\\SOFTWARE\\(Wow6432Node\\)?Microsoft\\Security Center\\AntiVirusDisableNotify",
                 "attempts to disable antivirus notifications",
             ),
             (
-                r"HKEY_LOCAL_MACHINE\\SOFTWARE\\(Wow6432Node\\)?Microsoft\\Security\\ Center\\FirewallDisableNotify",
+                r"HKEY_LOCAL_MACHINE\\SOFTWARE\\(Wow6432Node\\)?Microsoft\\Security Center\\FirewallDisableNotify",
                 "attempts to disable firewall notifications",
             ),
             (
-                r"HKEY_LOCAL_MACHINE\\SOFTWARE\\(Wow6432Node\\)?Microsoft\\Security\\ Center\\FirewallOverride",
+                r"HKEY_LOCAL_MACHINE\\SOFTWARE\\(Wow6432Node\\)?Microsoft\\Security Center\\FirewallOverride",
                 "attempts to disable firewall notifications",
             ),
             (
-                r"HKEY_LOCAL_MACHINE\\SOFTWARE\\(Wow6432Node\\)?Microsoft\\Security\\ Center\\UpdatesDisableNotify",
+                r"HKEY_LOCAL_MACHINE\\SOFTWARE\\(Wow6432Node\\)?Microsoft\\Security Center\\UpdatesDisableNotify",
                 "attempts to disable windows update notifications",
             ),
             (
-                r"HKEY_LOCAL_MACHINE\\SOFTWARE\\(Wow6432Node\\)?Microsoft\\Security\\ Center\\UacDisableNotify",
+                r"HKEY_LOCAL_MACHINE\\SOFTWARE\\(Wow6432Node\\)?Microsoft\\Security Center\\UacDisableNotify",
                 "disables user access control notifications",
             ),
             (
-                r"HKEY_LOCAL_MACHINE\\SYSTEM\\ControlSet001\\services\\SharedAccess\\Parameters\\FirewallPolicy\\StandardProfile\\EnableFirewall",
+                r"HKEY_LOCAL_MACHINE\\SYSTEM\\ControlSet001\\services\\SharedAccess\\Parameters\\FirewallPolicy\\(Standard|Public|Domain)Profile\\EnableFirewall",
                 "attempts to disable windows firewall",
             ),
             (
-                r"HKEY_LOCAL_MACHINE\\SYSTEM\\ControlSet001\\services\\SharedAccess\\Parameters\\FirewallPolicy\\StandardProfile\\DoNotAllowExceptions",
+                r"HKEY_LOCAL_MACHINE\\SYSTEM\\ControlSet001\\services\\SharedAccess\\Parameters\\FirewallPolicy\\(Standard|Public|Domain)Profile\\DoNotAllowExceptions",
                 "attempts to disable firewall exceptions",
             ),
             (
-                r"HKEY_LOCAL_MACHINE\\SYSTEM\\ControlSet001\\services\\SharedAccess\\Parameters\\FirewallPolicy\\StandardProfile\\DisableNotifications",
+                r"HKEY_LOCAL_MACHINE\\SYSTEM\\ControlSet001\\services\\SharedAccess\\Parameters\\FirewallPolicy\\(Standard|Public|Domain)Profile\\DisableNotifications",
                 "attempts to disable firewall notifications",
             ),
-            (r".*\\SOFTWARE\\(Wow6432Node\\)?Windows\\ Defender\\.*", "attempts to disable windows defender"),
-            (
-                r".*\\SOFTWARE\\(Wow6432Node\\)?Policies\\Microsoft\\Windows\\ Defender\\.*",
-                "attempts to modify windows defender policies",
-            ),
+            (DEFENDER_OFF, "attempts to disable windows defender"),
             (
                 r".*\\SYSTEM\\(CurrentControlSet|ControlSet001)\\services\\WinDefend\\.*",
                 "attempts to disable windows defender",
             ),
             (
-                r".*\\SOFTWARE\\(Wow6432Node\\)?Microsoft\\Windows\\CurrentVersion\\Notifications\\Settings\\Windows\\.Defender\\.SecurityCenter\\.*",
+                r".*\\SOFTWARE\\(Wow6432Node\\)?Microsoft\\Windows\\CurrentVersion\\Notifications\\Settings\\Windows\.Defender\.SecurityCenter\\Enabled$",
                 "attempts to modify windows defender notifications",
             ),
             (
@@ -80,7 +77,7 @@ class DisablesSecurity(Signature):
 
     def on_complete(self):
         for indicator in self.regkeys_re:
-            for regkey in self.check_write_key(pattern=indicator[0], regex=True, all=True):
+            for regkey in self.check_write_key(pattern=indicator[0], regex=True, all=True) or ():
                 self.data.append({"regkey": regkey})
                 self.severity += 1
 

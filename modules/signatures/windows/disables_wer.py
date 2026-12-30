@@ -3,9 +3,10 @@
 # See the file 'docs/LICENSE' for copying permission.
 
 from lib.cuckoo.common.abstracts import Signature
+from modules.signatures.registry_utils import SwitchedOff
 
 
-class DisablesWER(Signature):
+class DisablesWER(SwitchedOff, Signature):
     name = "disables_wer"
     description = "Attempts to disable Windows Error Reporting"
     severity = 3
@@ -20,7 +21,7 @@ class DisablesWER(Signature):
 
     def run(self):
         if self.check_write_key(
-            pattern=r".*\\SOFTWARE\\(Wow6432Node\\)?Microsoft\\Windows\\Windows\\ Error\\ Reporting\\Disabled$",
+            pattern=r".*\\SOFTWARE\\(Wow6432Node\\)?Microsoft\\Windows\\Windows Error Reporting\\Disabled$",
             regex=True,
         ):
             return True

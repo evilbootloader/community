@@ -5,9 +5,10 @@
 import re
 
 from lib.cuckoo.common.abstracts import Signature
+from modules.signatures.registry_utils import DEFENDER_OFF, SwitchedOff
 
 
-class DisablesWindowsDefender(Signature):
+class DisablesWindowsDefender(SwitchedOff, Signature):
     name = "disables_windows_defender"
     description = "Attempts to disable Windows Defender"
     severity = 3
@@ -22,8 +23,7 @@ class DisablesWindowsDefender(Signature):
         ret = False
 
         keys = (
-            r".*\\SOFTWARE\\(Wow6432Node\\)?Windows\\ Defender\\.*",
-            r".*\\SOFTWARE\\(Wow6432Node\\)?Policies\\Microsoft\\Windows\\ Defender\\.*",
+            DEFENDER_OFF,
             r".*\\SYSTEM\\(CurrentControlSet|ControlSet001)\\services\\WinDefend\\.*",
         )
 
