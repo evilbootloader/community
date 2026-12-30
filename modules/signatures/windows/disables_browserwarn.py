@@ -10,6 +10,8 @@ class DisablesBrowserWarn(SwitchedOff, Signature):
     name = "disables_browser_warn"
     description = "Attempts to disable browser security warnings"
     severity = 3
+    # A company's logon script does the same. Above 70 the category `banker` alone makes a report malicious
+    confidence = 60
     categories = ["generic", "banker", "clickfraud"]
     authors = ["Optiv", "Kevin Ross"]
     minimum = "1.2"
@@ -28,8 +30,6 @@ class DisablesBrowserWarn(SwitchedOff, Signature):
             r".*\\SOFTWARE\\(Wow6432Node\\)?Microsoft\\Windows\\CurrentVersion\\Internet Settings\\WarnOnPostRedirect$",
             r".*\\SOFTWARE\\(Wow6432Node\\)?Microsoft\\Windows\\CurrentVersion\\Internet Settings\\IEHardenIENoWarn$",
             r".*\\SOFTWARE\\(Wow6432Node\\)?Microsoft\\Internet Explorer\\Main\\NoProtectedModeBanner$",
-            r".*\\SOFTWARE\\(Wow6432Node\\)?Microsoft\\Internet Explorer\\Main\\IE9RunOncePerInstallCompleted$",
-            r".*\\SOFTWARE\\(Wow6432Node\\)?Microsoft\\Internet Explorer\\Main\\IE9TourShown$",
         )
         found_match = False
         for indicator in indicators:

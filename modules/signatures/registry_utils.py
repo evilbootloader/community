@@ -23,7 +23,7 @@ _LEAVES_ON = [(re.compile(key + r"\Z", re.S), on) for key, on in (
     (r".*\\contextmenuhandlers\\epp\\\(default\)", lambda n: n == "{09a47860-11b0-4da5-afa5-26d86198a780}"),
     (r".*\\smartscreenenabled", lambda n: n in (1, "on", "warn", "prompt", "requireadmin", "block")),
     # 1 is off
-    (r".*\\([^\\]*(disable|override|nowarn)[^\\]*|(no|hide|ie9)[^\\]*|startmenulogoff|taskbarnopinnedlist)", lambda n: n == 0),
+    (r".*\\([^\\]*(disable|override|nowarn)[^\\]*|(no|hide)[^\\]*|startmenulogoff|taskbarnopinnedlist)", lambda n: n == 0),
     # 0 is off
     (r".*\\(enable[^\\]*|warnon[^\\]*|[^\\]*etwenabled|donotallowexceptions|mpenablepus|puaprotection|spynetreporting|sfcscan|start)",
      lambda n: isinstance(n, int) and n != 0),
@@ -87,3 +87,14 @@ class SwitchedOff:
 
     def on_complete(self):
         return self.run()
+
+
+class ShellPolicy(SwitchedOff):
+    """A policy that takes something from the shell. For the machine a script that sets up a kiosk or a terminal server writes the same, and
+    above 70 the category of these signatures alone makes a report malicious (scoring.py)."""
+
+    def on_complete(self):
+        matched = self.run()
+        if matched and not self.check_write_key(r"HKEY_(CURRENT_USER|USERS)\\.*\\Policies\\.*", regex=True):
+            self.confidence = min(self.confidence, 60)
+        return matched

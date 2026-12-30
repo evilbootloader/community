@@ -14,10 +14,10 @@
 # along with this program.  If not, see <http://www.gnu.org/licenses/>.
 
 from lib.cuckoo.common.abstracts import Signature
-from modules.signatures.registry_utils import SwitchedOff
+from modules.signatures.registry_utils import ShellPolicy
 
 
-class DisablesCPLDisplay(SwitchedOff, Signature):
+class DisablesCPLDisplay(ShellPolicy, Signature):
     name = "disables_cpl_disable"
     description = "Disables displaying Control Panel"
     severity = 3

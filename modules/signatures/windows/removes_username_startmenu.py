@@ -14,10 +14,10 @@
 # along with this program.  If not, see <http://www.gnu.org/licenses/>.
 
 from lib.cuckoo.common.abstracts import Signature
-from modules.signatures.registry_utils import SwitchedOff
+from modules.signatures.registry_utils import ShellPolicy
 
 
-class RemovesUsernameStartMenu(SwitchedOff, Signature):
+class RemovesUsernameStartMenu(ShellPolicy, Signature):
     name = "removes_username_startmenu"
     description = "Removes Username from Start menu"
     severity = 3
