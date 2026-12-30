@@ -15,6 +15,8 @@
 
 from lib.cuckoo.common.abstracts import Signature
 
+from modules.signatures.windows.windows_utilities import programs
+
 
 class DomainEnumerationCommands(Signature):
     name = "domain_enumeration_commands"
@@ -47,7 +49,7 @@ class DomainEnumerationCommands(Signature):
                 ret = True
                 self.data.append({"command": cmdline})
 
-            if "net" in lower and "domain" in lower and ("view" in lower or "group" in lower or "user" in lower):
+            if programs(cmdline) & {"net", "net1"} and "domain" in lower and ("view" in lower or "group" in lower or "user" in lower):
                 ret = True
                 self.data.append({"command": cmdline})
 

@@ -6,6 +6,18 @@ from lib.cuckoo.common.abstracts import Signature
 from modules.signatures.utils import re
 
 
+def programs(command):
+    """The programs that a command starts, in lower case, without path and .exe: the first, and those of the text that a shell is given in it. What stands
+    elsewhere in the command is an argument: any text, which its author chooses."""
+    found = set()
+    for part in re.split(r"[&|()\n]|\s/[ckr]|\s-c\w*\s", command.lower().replace("^", "")):
+        part = part.strip(" \t'@=,;")
+        words = (part.lstrip('"').split(None, 1) or [""])[0], part[1:].partition('"')[0] if part.startswith('"') else ""
+        for word in words:
+            found.add(re.sub(r"\.(?:exe|com)$", "", word.replace('"', "").replace("/", "\\").rpartition("\\")[2]))
+    return found
+
+
 class UsesWindowsUtilitiesScheduler(Signature):
     name = "uses_windows_utilities_to_create_scheduled_task"
     description = "Uses Windows utilities to create a scheduled task"
@@ -30,7 +42,7 @@ class UsesWindowsUtilitiesScheduler(Signature):
     def on_call(self, _, process):
         if process["process_name"].lower() in self.filter_processnames:
             # ToDo this doesn't apply MITRE map conversion for newer versions
-            self.ttps += ["T1053.005"] if process["process_name"].lower() == "schtasks" else ["T1053.002"]  # MITRE v7,8
+            self.ttps = self.ttps + (["T1053.005"] if process["process_name"].lower() == "schtasks.exe" else ["T1053.002"])  # MITRE v7,8
             for cmdline in self.results.get("behavior", {}).get("summary", {}).get("executed_commands", []):
                 if re.search(process["process_name"].lower(), cmdline.lower()):
                     self.data.append({"command": cmdline})
@@ -55,80 +67,58 @@ class UsesWindowsUtilities(Signature):
         utilities = [
             "attrib",
             "copy",
-            "dir ",
-            "dir.exe",
-            "echo" "erase",
+            "del",
+            "dir",
+            "echo",
+            "erase",
             "fsutil",
             "getmac",
             "ipconfig",
-            "md ",
-            "md.exe",
+            "md",
             "mkdir",
-            "move ",
-            "move.exe",
-            "msdt ",
+            "move",
+            "msdt",
             "nbtstat",
-            "net ",
-            "net.exe",
-            "net1.exe",
+            "net",
+            "net1",
             "netsh",
             "netstat",
             "nslookup",
             "ping",
             "powercfg",
             "qprocess",
-            "query ",
-            "query.exe",
+            "query",
             "quser",
             "qwinsta",
-            "reg ",
-            "reg.exe",
-            "regsrv32",
-            "ren ",
-            "ren.exe",
+            "rd",
+            "reg",
+            "regsvr32",
+            "ren",
             "rename",
             "route",
             "runas",
             "rwinsta",
-            "sc ",
-            "sc.exe",
-            "set ",
-            "set.exe",
+            "sc",
+            "set",
             "shutdown",
             "systeminfo",
             "tasklist",
             "telnet",
             "tracert",
-            "tree ",
-            "tree.exe",
+            "tree",
             "type",
-            "ver ",
-            "ver.exe",
+            "ver",
             "whoami",
             "wmic",
             "wusa",
         ]
-        whitelist = [
-            r"Internet Explorer",
-        ]
         ret = False
         for cmdline in self.results.get("behavior", {}).get("summary", {}).get("executed_commands", []):
-            lower = cmdline.lower()
-            for utility in utilities:
-                if re.search(utility, lower):
-                    if (
-                        utility in lower
-                        and "-" + utility not in lower
-                        and not any(re.search(whitelist_regex, cmdline) for whitelist_regex in whitelist)
-                    ):
-                        ret = True
-                        self.data.append({"command": cmdline})
+            if not programs(cmdline).isdisjoint(utilities):
+                ret = True
+                self.data.append({"command": cmdline})
 
         return ret
-
-
-GENERIC_CMD = r'"c:\\windows\\system32\\cmd.exe" /c start /wait "" '
-SUBSEQUENT_GENERIC_CMD = r"c:\\windows\\system32\\cmd.exe  /k "
 
 
 class SuspiciousCommandTools(Signature):
@@ -158,16 +148,11 @@ class SuspiciousCommandTools(Signature):
             "cacls",
             "certutil",
             "csvde",
-            "del ",
-            "del.exe",
-            "devcon ",
-            "devcon.exe",
+            "devcon",
             "diskshadow",
             "dsquery",
             "icacls",
             "klist",
-            "net ",
-            "net.exe",
             "psexec",
             "psfile",
             "psgetsid",
@@ -181,15 +166,10 @@ class SuspiciousCommandTools(Signature):
             "psservice",
             "psshutdown",
             "pssuspend",
-            "rd ",
-            "rd.exe",
             "rexec",
-            "sc ",
-            "sc.exe",
             "shareenum",
             "shellrunas",
-            "takeown ",
-            "takeown.exe",
+            "takeown",
             "taskkill",
             "volumeid",
             "vssadmin",
@@ -199,18 +179,12 @@ class SuspiciousCommandTools(Signature):
             "xcacls",
         ]
 
-        whitelist = [
-            r"Internet Explorer",
-        ]
-
+        # (del, net, rd and sc, which any batch file has, are in the list above)
         ret = False
         for cmdline in self.results.get("behavior", {}).get("summary", {}).get("executed_commands", []):
-            lower = cmdline.lower()
-            for utility_regex in utilities:
-                if re.search(utility_regex, lower):
-                    if not any(re.search(whitelist_regex, cmdline) for whitelist_regex in whitelist):
-                        ret = True
-                        self.data.append({"command": cmdline})
+            if not programs(cmdline).isdisjoint(utilities):
+                ret = True
+                self.data.append({"command": cmdline})
 
         return ret
 
@@ -502,14 +476,9 @@ class MultipleExplorerInstances(Signature):
     references = ["https://twitter.com/CyberRaiju/status/1273597319322058752"]
 
     def run(self):
-        indicators = [
-            "explorer.exe /root",
-        ]
-
-        for indicator in indicators:
-            match = self.check_executed_command(pattern=indicator)
-            if match:
-                self.data.append({"command": match})
+        for cmdline in self.results.get("behavior", {}).get("summary", {}).get("executed_commands", []):
+            if "explorer" in programs(cmdline) and re.search(r"[\s,]/root\b", cmdline, re.I):
+                self.data.append({"command": cmdline})
                 return True
 
         return False
@@ -527,18 +496,12 @@ class UsesWindowsUtilitiesAppCmd(Signature):
     references = ["https://docs.microsoft.com/en-us/iis/get-started/getting-started-with-iis/getting-started-with-appcmdexe"]
 
     def run(self):
-        utilities = [
-            "AppCmd ",
-            "AppCmd.exe ",
-        ]
-
         ret = False
         for cmdline in self.results.get("behavior", {}).get("summary", {}).get("executed_commands", []):
-            lower = cmdline.lower()
-            for utility in utilities:
-                if utility in lower:
-                    ret = True
-                    self.data.append({"command": cmdline})
+            # (a site or a pool is what any installer for this server adds)
+            if "appcmd" in programs(cmdline) and any(word in cmdline.lower() for word in (" module", "/text:", "password")):
+                ret = True
+                self.data.append({"command": cmdline})
 
         return ret
 
@@ -555,18 +518,12 @@ class UsesWindowsUtilitiesCipher(Signature):
     mbcs = ["OB0008", "E1485"]
 
     def run(self):
-        utilities = [
-            "cipher ",
-            "cipher.exe",
-        ]
-
         ret = False
         for cmdline in self.results.get("behavior", {}).get("summary", {}).get("executed_commands", []):
-            lower = cmdline.lower()
-            for utility in utilities:
-                if utility in lower:
-                    ret = True
-                    self.data.append({"command": cmdline})
+            # (/w wipes; without it, it lists or encrypts files as their owner asks)
+            if "cipher" in programs(cmdline) and "/w" in cmdline.lower():
+                ret = True
+                self.data.append({"command": cmdline})
 
         return ret
 
@@ -612,20 +569,11 @@ class UsesWindowsUtilitiesCSVDELDFIDE(Signature):
     references = ["https://ss64.com/nt/csvde.html"]
 
     def run(self):
-        utilities = [
-            "CSVDE ",
-            "CSVDE.exe ",
-            "LDIFDE ",
-            "LDIFDE.exe ",
-        ]
-
         ret = False
         for cmdline in self.results.get("behavior", {}).get("summary", {}).get("executed_commands", []):
-            lower = cmdline.lower()
-            for utility in utilities:
-                if utility in lower:
-                    ret = True
-                    self.data.append({"command": cmdline})
+            if programs(cmdline) & {"csvde", "ldifde"}:
+                ret = True
+                self.data.append({"command": cmdline})
 
         return ret
 
@@ -642,18 +590,12 @@ class UsesWindowsUtilitiesCurl(Signature):
     mbcs = ["OB0009", "E1203.m06"]
 
     def run(self):
-        utilities = (
-            "curl ",
-            "curl.exe ",
-        )
-
         ret = False
         for cmdline in self.results.get("behavior", {}).get("summary", {}).get("executed_commands", []):
-            lower = cmdline.lower()
-            for utility in utilities:
-                if utility in lower:
-                    ret = True
-                    self.data.append({"command": cmdline})
+            if "curl" in programs(cmdline):
+                ret = True
+                self.data.append({"command": cmdline})
+
         return ret
 
 
@@ -670,19 +612,11 @@ class UsesWindowsUtilitiesDSQuery(Signature):
     references = ["https://ss64.com/nt/dsquery.html"]
 
     def run(self):
-        utilities = [
-            "DSQuery ",
-            "DSQuery.exe ",
-        ]
-
         ret = False
-        cmdlines = self.results.get("behavior", {}).get("summary", {}).get("executed_commands", [])
-        for cmdline in cmdlines:
-            lower = cmdline.lower()
-            for utility in utilities:
-                if utility in lower:
-                    ret = True
-                    self.data.append({"command": cmdline})
+        for cmdline in self.results.get("behavior", {}).get("summary", {}).get("executed_commands", []):
+            if "dsquery" in programs(cmdline):
+                ret = True
+                self.data.append({"command": cmdline})
 
         return ret
 
@@ -697,18 +631,11 @@ class UsesWindowsUtilitiesEsentutl(Signature):
     evented = True
 
     def run(self):
-        utilities = [
-            "esentutl ",
-            "esentutl.exe ",
-        ]
-
         ret = False
         for cmdline in self.results.get("behavior", {}).get("summary", {}).get("executed_commands", []):
-            lower = cmdline.lower()
-            for utility in utilities:
-                if utility in lower:
-                    ret = True
-                    self.data.append({"command": cmdline})
+            if "esentutl" in programs(cmdline):
+                ret = True
+                self.data.append({"command": cmdline})
 
         return ret
 
@@ -724,18 +651,11 @@ class UsesWindowsUtilitiesFinger(Signature):
     ttps = ["T1202"]  # MITRE v6,7,8
 
     def run(self):
-        utilities = [
-            "finger ",
-            "finger.exe ",
-        ]
-
         ret = False
         for cmdline in self.results.get("behavior", {}).get("summary", {}).get("executed_commands", []):
-            lower = cmdline.lower()
-            for utility in utilities:
-                if utility in lower:
-                    ret = True
-                    self.data.append({"command": cmdline})
+            if "finger" in programs(cmdline):
+                ret = True
+                self.data.append({"command": cmdline})
 
         return ret
 
@@ -782,18 +702,11 @@ class UsesWindowsUtilitiesNltest(Signature):
     references = ["https://ss64.com/nt/nltest.html"]
 
     def run(self):
-        utilities = [
-            "nltest ",
-            "nltest.exe ",
-        ]
-
         ret = False
         for cmdline in self.results.get("behavior", {}).get("summary", {}).get("executed_commands", []):
-            lower = cmdline.lower()
-            for utility in utilities:
-                if utility in lower:
-                    ret = True
-                    self.data.append({"command": cmdline})
+            if "nltest" in programs(cmdline):
+                ret = True
+                self.data.append({"command": cmdline})
 
         return ret
 
@@ -810,19 +723,11 @@ class UsesWindowsUtilitiesNTDSutil(Signature):
     references = ["https://ss64.com/nt/ntdsutil.html"]
 
     def run(self):
-        utilities = [
-            "ntdsutil ",
-            "ntdsutil.exe ",
-        ]
-
         ret = False
-        cmdlines = self.results.get("behavior", {}).get("summary", {}).get("executed_commands", [])
-        for cmdline in cmdlines:
-            lower = cmdline.lower()
-            for utility in utilities:
-                if utility in lower:
-                    ret = True
-                    self.data.append({"command": cmdline})
+        for cmdline in self.results.get("behavior", {}).get("summary", {}).get("executed_commands", []):
+            if "ntdsutil" in programs(cmdline):
+                ret = True
+                self.data.append({"command": cmdline})
 
         return ret
 
@@ -837,19 +742,11 @@ class UsesWindowsUtilitiesXcopy(Signature):
     evented = True
 
     def run(self):
-        utilities = (
-            "xcopy ",
-            "xcopy.exe ",
-        )
-
         ret = False
-        cmdlines = self.results.get("behavior", {}).get("summary", {}).get("executed_commands", [])
-        for cmdline in cmdlines:
-            lower = cmdline.lower()
-            for utility in utilities:
-                if utility in lower:
-                    ret = True
-                    self.data.append({"command": cmdline})
+        for cmdline in self.results.get("behavior", {}).get("summary", {}).get("executed_commands", []):
+            if "xcopy" in programs(cmdline):
+                ret = True
+                self.data.append({"command": cmdline})
 
         return ret
 
@@ -921,7 +818,7 @@ class PotentialWebShellViaScreenConnectServer(Signature):
 
     def on_call(self, call, process):
         pname = process["process_name"].lower()
-        if pname == "screenConnect.service.exe" and call["api"] == "CreateProcessInternalW":
+        if pname == "screenconnect.service.exe" and call["api"] == "CreateProcessInternalW":
             cmdline = self.get_argument(call, "CommandLine")
             lower = cmdline.lower()
             if any(process in lower for process in ("cmd.exe", "powershell.exe", "pwsh.exe", "powershell_ise.exe", "csc.exe")):
@@ -982,18 +879,10 @@ class UsesWindowsUtilitiesSetx(Signature):
     evented = True
 
     def run(self):
-        utilities = (
-            "setx ",
-            "setx.exe ",
-        )
-
         ret = False
-        cmdlines = self.results.get("behavior", {}).get("summary", {}).get("executed_commands", [])
-        for cmdline in cmdlines:
-            lower = cmdline.lower()
-            for utility in utilities:
-                if utility in lower:
-                    ret = True
-                    self.data.append({"command": cmdline})
+        for cmdline in self.results.get("behavior", {}).get("summary", {}).get("executed_commands", []):
+            if "setx" in programs(cmdline):
+                ret = True
+                self.data.append({"command": cmdline})
 
         return ret

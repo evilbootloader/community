@@ -41,36 +41,30 @@ class BCDEditCommand(Signature):
         self.testsigning = False
 
     def on_call(self, call, process):
-        if call["api"] == "CreateProcessInternalW":
-            cmdline = self.get_argument(call, "CommandLine").lower()
-        elif call["api"] == "NtCreateUserProcess":
-            cmdline = self.get_argument(call, "CommandLine").lower()
+        if call["api"] == "ShellExecuteExW":
+            cmdline = "%s %s" % (self.get_argument(call, "FilePath"), self.get_argument(call, "Parameters"))
         else:
-            filepath = self.get_argument(call, "FilePath").lower()
-            params = self.get_argument(call, "Parameters").lower()
-            cmdline = filepath + " " + params
+            cmdline = self.get_argument(call, "CommandLine") or ""
+        if self._look(cmdline) and self.pid:
+            self.mark_call()
 
-        if "bcdedit" in cmdline:
-            if self.pid:
-                self.mark_call()
-            self.bcdedit = True
-
-        if "bcdedit" in cmdline and "set" in cmdline and "recoveryenabled no" in cmdline or "recoveryenabled off" in cmdline:
-            if self.pid:
-                self.mark_call()
-            self.systemrepair = True
-
-        if "bcdedit" in cmdline and "set" in cmdline and "ignoreallfailures" in cmdline:
-            if self.pid:
-                self.mark_call()
-            self.ignorefailures = True
-
-        if "bcdedit" in cmdline and "set" in cmdline and "testsigning on" in cmdline:
-            if self.pid:
-                self.mark_call()
-            self.testsigning = True
+    def _look(self, cmdline):
+        # Any number of blanks, and quotes, say the same
+        cmdline = " ".join(cmdline.lower().replace('"', " ").split())
+        if "bcdedit" not in cmdline:
+            return False
+        self.bcdedit = True
+        if "set" in cmdline:
+            self.systemrepair |= "recoveryenabled no" in cmdline or "recoveryenabled off" in cmdline
+            self.ignorefailures |= "ignoreallfailures" in cmdline
+            self.testsigning |= "testsigning on" in cmdline or "testsigning yes" in cmdline
+        return True
 
     def on_complete(self):
+        # (a process made by a system call of the sample's own has no API's record)
+        for cmdline in self.results.get("behavior", {}).get("summary", {}).get("executed_commands", []):
+            self._look(cmdline)
+
         if self.bcdedit:
             self.weight += 1
 
@@ -78,12 +72,12 @@ class BCDEditCommand(Signature):
             self.data.append({"disables_system_recovery": "Modifies the boot configuration to disable startup recovery"})
             self.severity = 3
             self.weight += 1
-            self.ttps += ["T1490"]  # MITRE v6,7,8
+            self.ttps = self.ttps + ["T1490"]  # MITRE v6,7,8
 
         if self.ignorefailures:
             self.data.append({"ignorefailures": "Modifies the boot configuration to disable Windows error recovery"})
             self.weight += 1
-            self.ttps += ["T1490"]  # MITRE v6,7,8
+            self.ttps = self.ttps + ["T1490"]  # MITRE v6,7,8
 
         if self.testsigning:
             self.data.append(

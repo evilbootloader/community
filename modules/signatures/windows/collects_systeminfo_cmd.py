@@ -15,6 +15,18 @@
 
 from lib.cuckoo.common.abstracts import Signature
 
+from modules.signatures.utils import re
+from modules.signatures.windows.windows_utilities import programs
+
+
+def runs(signature, names, arguments=""):
+    """Whether a command starts one of `names`, with arguments that the expression `arguments` is in. cmd.exe puts a second blank after the name."""
+    for cmdline in signature.results.get("behavior", {}).get("summary", {}).get("executed_commands", []):
+        if not programs(cmdline).isdisjoint(names) and re.search(arguments, cmdline, re.I):
+            signature.data.append({"command": cmdline})
+            return True
+    return False
+
 
 class SystemInfoDiscoveryCMD(Signature):
     name = "system_info_discovery_cmd"
@@ -28,19 +40,7 @@ class SystemInfoDiscoveryCMD(Signature):
     mbcs = ["OB0007", "E1082", "OB0009", "E1059"]
 
     def on_complete(self):
-        indicators = [
-            r"([A-Za-z]:\\Windows\\System32\\)?hostname(.exe)?.*",
-            r"([A-Za-z]:\\Windows\\System32\\)?systeminfo(.exe)?.*",
-            r"([A-Za-z]:\\Windows\\System32\\)?net(.exe)?\sconfig(Server|Workstation)",
-        ]
-
-        for indicator in indicators:
-            match = self.check_executed_command(pattern=indicator, regex=True)
-            if match:
-                self.data.append({"command": match})
-                return True
-
-        return False
+        return runs(self, {"hostname", "systeminfo"}) or runs(self, {"net", "net1"}, r"\sconfig\s+(server|workstation)")
 
 
 class SystemUserDiscoveryCMD(Signature):
@@ -55,17 +55,7 @@ class SystemUserDiscoveryCMD(Signature):
     mbcs = ["OB0007", "E1082", "OB0009", "E1059"]
 
     def on_complete(self):
-        indicators = [
-            r"([A-Za-z]:\\Windows\\System32\\)?whoami(.exe)?.*",
-        ]
-
-        for indicator in indicators:
-            match = self.check_executed_command(pattern=indicator, regex=True)
-            if match:
-                self.data.append({"command": match})
-                return True
-
-        return False
+        return runs(self, {"whoami"})
 
 
 class SystemAccountDiscoveryCMD(Signature):
@@ -80,23 +70,13 @@ class SystemAccountDiscoveryCMD(Signature):
     mbcs = ["OB0007", "E1082", "OB0009", "E1059"]
 
     def on_complete(self):
-        indicators = [
-            r".*net\s(user|group|localgroup).*",
-        ]
-
-        for indicator in indicators:
-            match = self.check_executed_command(pattern=indicator, regex=True)
-            if match:
-                self.data.append({"command": match})
-                return True
-
-        return False
+        return runs(self, {"net", "net1"}, r"\s(user|group|localgroup)\b")
 
 
 class SystemNetworkDiscoveryCMD(Signature):
     name = "system_network_discovery_cmd"
     description = "Collects system network information via command line"
-    severity = 3
+    severity = 2  # as its neighbours: an administrator's batch file asks for the same
     categories = ["discovery"]
     authors = ["ditekshen"]
     minimum = "1.3"
@@ -106,21 +86,11 @@ class SystemNetworkDiscoveryCMD(Signature):
     mbcs = ["OB0007", "E1082", "OB0009", "E1059"]
 
     def on_complete(self):
-        indicators = [
-            r"([A-Za-z]:\\Windows\\System32\\)?route(.exe)?.*",
-            r'.*netsh(r")?\swlan\sshow\s(profile|networks).*',
-            r"([A-Za-z]:\\Windows\\System32\\)?ipconfig(.exe)?.*",
-            r"([A-Za-z]:\\Windows\\System32\\)?nltest(.exe)?.*",
-            r".*net\sview.*",
-        ]
-
-        for indicator in indicators:
-            match = self.check_executed_command(pattern=indicator, regex=True)
-            if match:
-                self.data.append({"command": match})
-                return True
-
-        return False
+        return (
+            runs(self, {"route", "ipconfig", "nltest"})
+            or runs(self, {"netsh"}, r"\swlan\s+show\s+(profile|networks)")
+            or runs(self, {"net", "net1"}, r"\sview\b")
+        )
 
 
 class SystemInfoDiscoveryPWSH(Signature):
@@ -190,14 +160,4 @@ class SystemCurrentlyLoggedinUserCMD(Signature):
     mbcs = ["OB0007", "E1082", "OB0009", "E1059"]
 
     def on_complete(self):
-        indicators = [
-            ".*\squser(.exe)?.*",
-        ]
-
-        for indicator in indicators:
-            match = self.check_executed_command(pattern=indicator, regex=True)
-            if match:
-                self.data.append({"command": match})
-                return True
-
-        return False
+        return runs(self, {"quser"})
