@@ -42,7 +42,7 @@ class MimicsExtension(Signature):
         }
         pat = r".*[ _\-\.](?P<FakeExtension>{0})\.(?:{1})".format("|".join(exts.keys()), "|".join(execs))
         if self.results.get("target", {}).get("category", "") == "file":
-            check = re.match(pat, self.results.get("target", {})["file"]["name"])
+            check = re.match(pat, self.results.get("target", {})["file"]["name"], re.IGNORECASE | re.DOTALL)
             if check:
                 ext = check.group("FakeExtension")
                 self.description = self.description.format(ext, exts[ext.lower()])

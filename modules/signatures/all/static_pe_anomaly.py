@@ -19,18 +19,14 @@ class PEAnomaly(Signature):
     minimum = "1.2"
 
     def run(self):
-        # set the bad date to a year prior to the release date of the OS
+        # set the bad date to a year prior to the release date of the OS. Not for 6.0 and later: their linkers can write a hash of the
+        # file in place of the time (/Brepro), as in Windows' own programs, and the report does not have the debug entry that says so
         bad_date_map = {
             # version , year, month
             "4.0": (1995, 6),
             "5.0": (1999, 2),
             "5.1": (2000, 10),
             "5.2": (2002, 3),
-            "6.0": (2005, 11),
-            "6.1": (2008, 10),
-            "6.2": (2011, 9),
-            "6.3": (2012, 10),
-            "10.0": (2014, 6),
         }
 
         target = self.results.get("target", {})
@@ -51,20 +47,20 @@ class PEAnomaly(Signature):
                     self.mbcs += ["OB0006", "F0005", "F0005.004"]
                     self.weight += 1
 
-                    # throw out empty timestamps
-                    if compiletime.year > 1970 and osver in bad_date_map:
-                        if compiletime.year < bad_date_map[osver][0] or (
-                            compiletime.year == bad_date_map[osver][0] and compiletime.month < bad_date_map[osver][1]
-                        ):
-                            self.data.append(
-                                {
-                                    "anomaly": "Timestamp on binary predates the release date of the OS version it requires by at least a year"
-                                }
-                            )
-                            self.ttps += ["T1099"]  # MITRE v6
-                            self.ttps += ["T1070", "T1070.006"]  # MITRE v7,8
-                            self.mbcs += ["OB0006", "F0005", "F0005.004"]
-                            self.weight += 1
+                # throw out empty timestamps, and the one that Delphi's linker wrote into every program for years (old Inno Setups are such)
+                if compiletime.year > 1970 and pe["timestamp"] != "1992-06-19 22:22:17" and osver in bad_date_map:
+                    if compiletime.year < bad_date_map[osver][0] or (
+                        compiletime.year == bad_date_map[osver][0] and compiletime.month < bad_date_map[osver][1]
+                    ):
+                        self.data.append(
+                            {
+                                "anomaly": "Timestamp on binary predates the release date of the OS version it requires by at least a year"
+                            }
+                        )
+                        self.ttps += ["T1099"]  # MITRE v6
+                        self.ttps += ["T1070", "T1070.006"]  # MITRE v7,8
+                        self.mbcs += ["OB0006", "F0005", "F0005.004"]
+                        self.weight += 1
 
                 if "sections" in pe:
                     bigvirt = False
@@ -81,7 +77,7 @@ class PEAnomaly(Signature):
                         seennames.add(section["name"])
                         if "IMAGE_SCN_CNT_CODE" in section["characteristics"]:
                             foundcodesec = True
-                        if "\\x" in section["name"]:
+                        if any(not " " <= char <= "~" for char in section["name"]):
                             unprint = True
                         secstart = int(section["virtual_address"], 16)
                         secend = secstart + int(section["virtual_size"], 16)
@@ -183,10 +179,10 @@ class StaticPEPDBPath(Signature):
 
         devterms = [
             "consoleapplication",
-            "windowsApplication",
+            "windowsapplication",
             "windowsformsapplication",
             "visual studio ",
-            r"\\desktop",
+            "\\desktop",
             "\\users",
             "\\new folder",
             "- copy",
@@ -218,8 +214,7 @@ class StaticPEPDBPath(Signature):
                             self.description = "The PE file contains a suspicious PDB path"
                             break
 
-                    regex = re.compile(r"[a-zA-Z]:\\\\[\x00-\xff]{0,500}[^\x00-\x7f]{1,}[\x00-\xff]{0,500}\.pdb")
-                    if re.match(regex, pdbpath):
+                    if re.match(r"[a-zA-Z]:\\", pdbpath) and pdbpath.lower().endswith(".pdb") and not pdbpath.isascii():
                         if self.severity != 2 and self.severity != 3:
                             self.severity = 2
                         self.data.append({"anomaly": "the pdb path contains non-ascii characters"})
