@@ -13,7 +13,27 @@
 # You should have received a copy of the GNU General Public License
 # along with this program.  If not, see <http://www.gnu.org/licenses/>.
 
+import ipaddress
+
 from lib.cuckoo.common.abstracts import Signature
+
+# No server on the Internet: this network, private, this machine, link-local,
+# multicast, reserved. (ipaddress.is_private counts more than these)
+LOCAL = tuple(
+    ipaddress.ip_network(net)
+    for net in ("0.0.0.0/8", "10.0.0.0/8", "127.0.0.0/8", "169.254.0.0/16", "172.16.0.0/12", "192.168.0.0/16", "224.0.0.0/3",
+                "::/127", "fc00::/7", "fe80::/10", "ff00::/8")
+)
+
+
+def is_local(host):
+    """Whether `host` is such an address; a name is not."""
+    try:
+        address = ipaddress.ip_address(str(host).strip("[]").partition("%")[0])
+    except ValueError:
+        return False
+    address = getattr(address, "ipv4_mapped", None) or address
+    return any(address in net for net in LOCAL)
 
 
 class InjectionNetworkTraffic(Signature):
@@ -79,22 +99,20 @@ class InjectionNetworkTraffic(Signature):
                 addit = {"http_request": "%s_InternetCrackUrlA_%s" % (pname, buff)}
             if call["api"] == "InternetConnectA":
                 buff = self.get_argument(call, "ServerName")
-                if not buff.startswith(("127.", "10.", "172.16.", "192.168.")):
+                if not is_local(buff):
                     addit = {"http_request": "%s_InternetConnectA_%s" % (pname, buff)}
             if call["api"] == "InternetConnectW":
                 buff = self.get_argument(call, "ServerName")
-                if not buff.startswith(
-                    ("0.", "127.", "169.254.", "10.", "220.", "224.", "239.", "240.", "172.16.", "192.168.", "255.255.255.255")
-                ):
+                if not is_local(buff):
                     addit = {"http_request": "%s_InternetConnectW_%s" % (pname, buff)}
             if call["api"] == "WSASend":
                 buff = self.get_argument(call, "Buffer").lower()
                 addit = {"network_connection": "%s_WSASend_%s" % (pname, buff)}
             if call["api"] == "connect":
                 buff = self.get_argument(call, "ip")
-                if not buff.startswith(
-                    ("0.", "127.", "169.254.", "10.", "220.", "224.", "239.", "240.", "172.16.", "192.168.", "255.255.255.255")
-                ):
+                if not buff:        # not of a network
+                    return None
+                if not is_local(buff):
                     addit = {"network_connection": "%s_connect_%s" % (pname, buff)}
             if addit and addit not in self.data:
                 self.data.append(addit)
