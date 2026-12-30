@@ -33,29 +33,24 @@ class NetworkBIND(Signature):
         Signature.__init__(self, *args, **kwargs)
         self.binds = []
         self.bindmap = dict()
-        self.listens = []
 
     def on_call(self, call, process):
-        # this isn't entirely accurate since we're not tracking sockets properly
+        key = (process["process_id"], self.get_argument(call, "socket"))
         if call["api"] == "bind":
-            socket = self.get_argument(call, "socket")
-            bind = "{0}:{1}".format(self.get_argument(call, "ip"), self.get_argument(call, "port"))
-            self.bindmap[socket] = bind
-            if self.pid:
-                self.mark_call()
-        elif call["api"] == "listen":
-            socket = self.get_argument(call, "socket")
-            if socket not in self.listens:
-                self.listens.append(socket)
+            self.bindmap[key] = (self.get_argument(call, "ip"), self.get_argument(call, "port"))
+        elif call["api"] == "listen" and key in self.bindmap:
+            # Now, for the number of a socket is given out again
+            ip, port = self.bindmap[key]
+            # A pair of sockets that a program talks to itself with, as curl and Python do: nobody else is told the port
+            if str(ip) in ("127.0.0.1", "::1") and str(port) == "0":
+                return None
+            bind = "{0}:{1}".format(ip, port)
+            if bind not in self.binds and len(self.binds) < 50:
+                self.binds.append(bind)
                 if self.pid:
                     self.mark_call()
 
     def on_complete(self):
-        for socket in self.listens:
-            if socket in self.bindmap:
-                if self.bindmap[socket] not in self.binds:
-                    self.binds.append(self.bindmap[socket])
-
         if self.binds:
             self.description = self.description.format(", ".join(self.binds))
             return True

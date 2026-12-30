@@ -37,32 +37,21 @@ class HTTP_Request(Signature):
 
     def __init__(self, *args, **kwargs):
         Signature.__init__(self, *args, **kwargs)
-        self.request = dict()
-        self.lasthost = str()
+        self.hosts = dict()
         self.urls = set()
 
     def on_call(self, call, process):
+        # By process and connection: another one in between says nothing of this
         if call["api"].startswith("InternetConnect"):
             host = self.get_argument(call, "ServerName")
-            port = self.get_argument(call, "ServerPort")
-            self.lasthost = host
-            if any(domain in host for domain in domain_passlist):
-                return None
-            if host not in self.request:
-                self.request[host] = dict()
-                self.request[host]["uris"] = list()
-            self.request[host]["curhandle"] = str(call["return"])
-            self.request[host]["port"] = port
+            self.hosts[process["process_id"], str(call["return"])] = (host, self.get_argument(call, "ServerPort"))
         elif call["api"].startswith("HttpOpenRequest"):
-            handle = str(self.get_argument(call, "InternetHandle"))
-            # Sanity check
-            if any(domain in self.lasthost for domain in domain_passlist):
-                return None
-            if self.lasthost and handle == self.request[self.lasthost]["curhandle"]:
-                uri = self.get_argument(call, "Path")
-                if uri != "/" and uri != "":
-                    self.request[self.lasthost]["uris"].append(uri)
-                    self.request[self.lasthost]["curhandle"] = call["return"]
+            host, port = self.hosts.get((process["process_id"], str(self.get_argument(call, "InternetHandle"))), (None, None))
+            uri = self.get_argument(call, "Path")
+            if host and uri and uri != "/" and not any(domain in host for domain in domain_passlist) and len(self.urls) < 1000:
+                self.urls.add("{}:{}/{}".format(host, port, uri.lstrip("/"))[:1024])
+                if self.pid:
+                    self.mark_call()
         elif call["api"] == "WinHttpGetProxyForUrl":
             url = self.get_argument(call, "Url")
             if url:
@@ -85,11 +74,7 @@ class HTTP_Request(Signature):
     def on_complete(self):
         ret = False
         # Parse to create self.data
-        for host in self.request.keys():
-            for uri in self.request[host]["uris"]:
-                self.data.append({"url": "{}:{}/{}".format(host, self.request[host]["port"], uri)})
-
-        for url in self.urls:
+        for url in sorted(self.urls):
             self.data.append({"url": url})
 
         if len(self.data) > 0:

@@ -33,64 +33,36 @@ class Internet_Dropper(Signature):
 
     def __init__(self, *args, **kwargs):
         Signature.__init__(self, *args, **kwargs)
-        self.dropper = dict()
-        self.lasthost = str()
-        self.uris = set()
+        self.hosts = dict()
+        # {path: {host it was asked of}}
+        self.uris = dict()
+
+    @staticmethod
+    def owner(host):
+        """example.co.uk, not co.uk: two mirrors of one vendor are his."""
+        labels = host.lower().rstrip(".").split(".")
+        if labels[-1].isdigit() or len(labels) < 3:
+            return host.lower()
+        return ".".join(labels[-3 if len(labels[-2]) <= 3 else -2:])
 
     def on_call(self, call, process):
         if call["api"].startswith("InternetConnect"):
-            host = self.get_argument(call, "ServerName")
-            self.lasthost = host
-            if host not in self.dropper:
-                self.dropper[host] = dict()
-                self.dropper[host]["uris"] = list()
-            self.dropper[host]["curhandle"] = str(call["return"])
-            if self.pid:
-                self.mark_call()
+            self.hosts[process["process_id"], str(call["return"])] = self.get_argument(call, "ServerName")
         elif call["api"].startswith("HttpOpenRequest"):
-            handle = str(self.get_argument(call, "InternetHandle"))
-            # Sanity check
-            if self.lasthost and handle == self.dropper[self.lasthost]["curhandle"]:
-                uri = self.get_argument(call, "Path")
-                if uri != "/" and uri != "":
-                    self.uris.add(uri)
-                    self.dropper[self.lasthost]["uris"].append(uri)
-                    self.dropper[self.lasthost]["curhandle"] = call["return"]
-                    if self.pid:
-                        self.mark_call()
+            host = self.hosts.get((process["process_id"], str(self.get_argument(call, "InternetHandle"))))
+            uri = self.get_argument(call, "Path")
+            if host and uri and uri != "/" and len(self.uris) < 1000:
+                self.uris.setdefault(uri[:1024], set()).add(host.lower())
+                if self.pid:
+                    self.mark_call()
 
     def on_complete(self):
         ret = False
-        matched_uris = list()
-        buf = dict()
-        # Loop through collected URIs
-        for uri in self.uris:
-            count = 0
-            # Count the different hosts it requested the URI from
-            for host in self.dropper.keys():
-                if uri in self.dropper[host]["uris"]:
-                    count += 1
-            # Log the URI if we saw it from multiple hosts
-            if count > 1:
-                matched_uris.append(uri)
-        if matched_uris:
-            for item in matched_uris:
-                buf = {"url": item, "hosts": list()}
-                # Parse dropper again to grab info for self.data
-                for host in self.dropper.keys():
-                    if uri in self.dropper[host]["uris"]:
-                        buf["hosts"].append(host)
-
-        if (
-            "uri" in buf
-            and "hosts" in buf
-            and buf["uri"].endswith("/rdr/ENU/win/nooem/none/message.zip")
-            and set(["acroipm.adobe.com", "acroipm2.adobe.com"]) == set(buf["hosts"])
-        ):
-            return False
-
-        if "hosts" in buf and len(buf["hosts"]) > 1 and "uri" in buf:
-            ret = True
-            self.data.append({"File": "%s was requested from hosts: %s" % (buf["uri"], ", ".join(buf["hosts"]))})
+        for uri, hosts in sorted(self.uris.items()):
+            if uri.endswith("/rdr/ENU/win/nooem/none/message.zip") and hosts == {"acroipm.adobe.com", "acroipm2.adobe.com"}:
+                continue
+            if len({self.owner(host) for host in hosts}) > 1:
+                ret = True
+                self.data.append({"File": "%s was requested from hosts: %s" % (uri, ", ".join(sorted(hosts)[:20]))})
 
         return ret
