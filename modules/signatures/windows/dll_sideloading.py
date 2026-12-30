@@ -35,6 +35,7 @@ class DLLLoadSuspiciousDirectory(Signature):
         Signature.__init__(self, *args, **kwargs)
         self.ret = False
         self.seen = set()
+        self.programs = {(p.get("module_path") or "").lower() for p in self.results.get("behavior", {}).get("processes", [])}
         # Any exclusions added to this list needs to be in lower format. Defender's
         # and the packaged applications' are there, in every program that starts
         self.ignore_directories = ["c:\\programdata\\microsoft\\"]
@@ -62,9 +63,10 @@ class DLLLoadSuspiciousDirectory(Signature):
                     any(dllnamelower.startswith(d) for d in self.ignore_directories)
                     and dllnamelower not in (name.lower() for name in written)
                 )
-                # The program itself is a module of its process too, and a DLL that was submitted is where it was put
+                # A program is a module of its own process, and of its console host for the icon;
+                # a DLL that was submitted is where it was put
                 sample = ((self.results.get("target") or {}).get("file") or {}).get("name") or ""
-                if dllnamelower in (*self.seen, (process["module_path"] or "").lower()) or dllnamelower.endswith("\\" + sample.lower()):
+                if dllnamelower in self.seen or dllnamelower in self.programs or dllnamelower.endswith("\\" + sample.lower()):
                     return None
                 if not is_ignored:
                     self.seen.add(dllnamelower)
