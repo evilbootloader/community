@@ -15,6 +15,8 @@
 
 from lib.cuckoo.common.abstracts import Signature
 
+from modules.signatures.windows_memory import UnbackedMemory
+
 
 class UnbackedTokenManipulation(Signature):
     name = "unbacked_token_manipulation"
@@ -27,12 +29,7 @@ class UnbackedTokenManipulation(Signature):
     evented = True
     ttps = ["T1134"]
 
-    filter_apinames = {
-        "NtAllocateVirtualMemory",
-        "VirtualAlloc",
-        "VirtualAllocEx",
-        "NtFreeVirtualMemory",
-        "VirtualFree",
+    filter_apinames = UnbackedMemory.CALLS | {
         "NtOpenProcessToken",
         "NtOpenProcessTokenEx",
         "NtDuplicateToken",
@@ -43,52 +40,14 @@ class UnbackedTokenManipulation(Signature):
     def __init__(self, *args, **kwargs):
         Signature.__init__(self, *args, **kwargs)
         self.ret = False
-        self.unbacked_ranges = {}
+        self.memory = UnbackedMemory()
         self.token_theft_events = []
 
     def on_call(self, call, process):
         api = call["api"]
         pid = process.get("process_id")
 
-        if api in ("NtAllocateVirtualMemory", "VirtualAlloc"):
-            base_address = self.get_argument(call, "BaseAddress") or self.get_argument(call, "lpAddress")
-            region_size = self.get_argument(call, "RegionSize") or self.get_argument(call, "dwSize")
-            if base_address and region_size:
-                try:
-                    base_val = int(base_address, 16) if isinstance(base_address, str) else int(base_address)
-                    size_val = int(region_size, 16) if isinstance(region_size, str) else int(region_size)
-                    if pid not in self.unbacked_ranges:
-                        self.unbacked_ranges[pid] = []
-                    self.unbacked_ranges[pid].append((base_val, base_val + size_val))
-                except (ValueError, TypeError):
-                    pass
-            return
-
-        if api == "VirtualAllocEx":
-            base_address = self.get_argument(call, "lpAddress")
-            region_size = self.get_argument(call, "dwSize")
-            target_pid = self.get_argument(call, "hProcess")
-            if base_address and region_size and target_pid:
-                try:
-                    base_val = int(base_address, 16) if isinstance(base_address, str) else int(base_address)
-                    size_val = int(region_size, 16) if isinstance(region_size, str) else int(region_size)
-                    t_pid = int(target_pid, 16) if isinstance(target_pid, str) else int(target_pid)
-                    if t_pid not in self.unbacked_ranges:
-                        self.unbacked_ranges[t_pid] = []
-                    self.unbacked_ranges[t_pid].append((base_val, base_val + size_val))
-                except (ValueError, TypeError):
-                    pass
-            return
-
-        if api in ("NtFreeVirtualMemory", "VirtualFree"):
-            base_address = self.get_argument(call, "BaseAddress") or self.get_argument(call, "lpAddress")
-            if base_address:
-                try:
-                    base_val = int(base_address, 16) if isinstance(base_address, str) else int(base_address)
-                    if pid in self.unbacked_ranges:
-                        self.unbacked_ranges[pid] = [(s, e) for s, e in self.unbacked_ranges[pid] if s != base_val]
-                except (ValueError, TypeError):
-                    pass
+        if self.memory.follow(self, call, process):
             return
 
         if api in (
@@ -102,7 +61,7 @@ class UnbackedTokenManipulation(Signature):
             if caller_addr:
                 try:
                     caller_val = int(caller_addr, 16) if isinstance(caller_addr, str) else int(caller_addr)
-                    if any(s <= caller_val <= e for s, e in self.unbacked_ranges.get(pid, [])):
+                    if self.memory.holds(process, caller_val):
                         proc_name = process.get("process_name", "unknown")
                         self.token_theft_events.append(f"{proc_name} invoked {api} from unbacked caller {caller_addr}")
                         self.mark_call()
@@ -127,12 +86,7 @@ class UnbackedRegistryModification(Signature):
     evented = True
     ttps = ["T1112", "T1547"]
 
-    filter_apinames = {
-        "NtAllocateVirtualMemory",
-        "VirtualAlloc",
-        "VirtualAllocEx",
-        "NtFreeVirtualMemory",
-        "VirtualFree",
+    filter_apinames = UnbackedMemory.CALLS | {
         "NtSetValueKey",
         "RegSetValueExW",
         "RegSetValueExA",
@@ -141,52 +95,14 @@ class UnbackedRegistryModification(Signature):
     def __init__(self, *args, **kwargs):
         Signature.__init__(self, *args, **kwargs)
         self.ret = False
-        self.unbacked_ranges = {}
+        self.memory = UnbackedMemory()
         self.malicious_registry_writes = []
 
     def on_call(self, call, process):
         api = call["api"]
         pid = process.get("process_id")
 
-        if api in ("NtAllocateVirtualMemory", "VirtualAlloc"):
-            base_address = self.get_argument(call, "BaseAddress") or self.get_argument(call, "lpAddress")
-            region_size = self.get_argument(call, "RegionSize") or self.get_argument(call, "dwSize")
-            if base_address and region_size:
-                try:
-                    base_val = int(base_address, 16) if isinstance(base_address, str) else int(base_address)
-                    size_val = int(region_size, 16) if isinstance(region_size, str) else int(region_size)
-                    if pid not in self.unbacked_ranges:
-                        self.unbacked_ranges[pid] = []
-                    self.unbacked_ranges[pid].append((base_val, base_val + size_val))
-                except (ValueError, TypeError):
-                    pass
-            return
-
-        if api == "VirtualAllocEx":
-            base_address = self.get_argument(call, "lpAddress")
-            region_size = self.get_argument(call, "dwSize")
-            target_pid = self.get_argument(call, "hProcess")
-            if base_address and region_size and target_pid:
-                try:
-                    base_val = int(base_address, 16) if isinstance(base_address, str) else int(base_address)
-                    size_val = int(region_size, 16) if isinstance(region_size, str) else int(region_size)
-                    t_pid = int(target_pid, 16) if isinstance(target_pid, str) else int(target_pid)
-                    if t_pid not in self.unbacked_ranges:
-                        self.unbacked_ranges[t_pid] = []
-                    self.unbacked_ranges[t_pid].append((base_val, base_val + size_val))
-                except (ValueError, TypeError):
-                    pass
-            return
-
-        if api in ("NtFreeVirtualMemory", "VirtualFree"):
-            base_address = self.get_argument(call, "BaseAddress") or self.get_argument(call, "lpAddress")
-            if base_address:
-                try:
-                    base_val = int(base_address, 16) if isinstance(base_address, str) else int(base_address)
-                    if pid in self.unbacked_ranges:
-                        self.unbacked_ranges[pid] = [(s, e) for s, e in self.unbacked_ranges[pid] if s != base_val]
-                except (ValueError, TypeError):
-                    pass
+        if self.memory.follow(self, call, process):
             return
 
         if api in ("NtSetValueKey", "RegSetValueExW", "RegSetValueExA"):
@@ -194,7 +110,7 @@ class UnbackedRegistryModification(Signature):
             if caller_addr:
                 try:
                     caller_val = int(caller_addr, 16) if isinstance(caller_addr, str) else int(caller_addr)
-                    if any(s <= caller_val <= e for s, e in self.unbacked_ranges.get(pid, [])):
+                    if self.memory.holds(process, caller_val):
                         value_name = self.get_argument(call, "ValueName") or self.get_argument(call, "lpValueName")
                         proc_name = process.get("process_name", "unknown")
                         self.malicious_registry_writes.append(
@@ -222,12 +138,7 @@ class UnbackedComInstantiation(Signature):
     evented = True
     ttps = ["T1047", "T1559"]
 
-    filter_apinames = {
-        "NtAllocateVirtualMemory",
-        "VirtualAlloc",
-        "VirtualAllocEx",
-        "NtFreeVirtualMemory",
-        "VirtualFree",
+    filter_apinames = UnbackedMemory.CALLS | {
         "CoCreateInstance",
         "CoCreateInstanceEx",
     }
@@ -235,52 +146,14 @@ class UnbackedComInstantiation(Signature):
     def __init__(self, *args, **kwargs):
         Signature.__init__(self, *args, **kwargs)
         self.ret = False
-        self.unbacked_ranges = {}
+        self.memory = UnbackedMemory()
         self.com_events = []
 
     def on_call(self, call, process):
         api = call["api"]
         pid = process.get("process_id")
 
-        if api in ("NtAllocateVirtualMemory", "VirtualAlloc"):
-            base_address = self.get_argument(call, "BaseAddress") or self.get_argument(call, "lpAddress")
-            region_size = self.get_argument(call, "RegionSize") or self.get_argument(call, "dwSize")
-            if base_address and region_size:
-                try:
-                    base_val = int(base_address, 16) if isinstance(base_address, str) else int(base_address)
-                    size_val = int(region_size, 16) if isinstance(region_size, str) else int(region_size)
-                    if pid not in self.unbacked_ranges:
-                        self.unbacked_ranges[pid] = []
-                    self.unbacked_ranges[pid].append((base_val, base_val + size_val))
-                except (ValueError, TypeError):
-                    pass
-            return
-
-        if api == "VirtualAllocEx":
-            base_address = self.get_argument(call, "lpAddress")
-            region_size = self.get_argument(call, "dwSize")
-            target_pid = self.get_argument(call, "hProcess")
-            if base_address and region_size and target_pid:
-                try:
-                    base_val = int(base_address, 16) if isinstance(base_address, str) else int(base_address)
-                    size_val = int(region_size, 16) if isinstance(region_size, str) else int(region_size)
-                    t_pid = int(target_pid, 16) if isinstance(target_pid, str) else int(target_pid)
-                    if t_pid not in self.unbacked_ranges:
-                        self.unbacked_ranges[t_pid] = []
-                    self.unbacked_ranges[t_pid].append((base_val, base_val + size_val))
-                except (ValueError, TypeError):
-                    pass
-            return
-
-        if api in ("NtFreeVirtualMemory", "VirtualFree"):
-            base_address = self.get_argument(call, "BaseAddress") or self.get_argument(call, "lpAddress")
-            if base_address:
-                try:
-                    base_val = int(base_address, 16) if isinstance(base_address, str) else int(base_address)
-                    if pid in self.unbacked_ranges:
-                        self.unbacked_ranges[pid] = [(s, e) for s, e in self.unbacked_ranges[pid] if s != base_val]
-                except (ValueError, TypeError):
-                    pass
+        if self.memory.follow(self, call, process):
             return
 
         if api in ("CoCreateInstance", "CoCreateInstanceEx"):
@@ -288,7 +161,7 @@ class UnbackedComInstantiation(Signature):
             if caller_addr:
                 try:
                     caller_val = int(caller_addr, 16) if isinstance(caller_addr, str) else int(caller_addr)
-                    if any(s <= caller_val <= e for s, e in self.unbacked_ranges.get(pid, [])):
+                    if self.memory.holds(process, caller_val):
                         clsid = self.get_argument(call, "rclsid") or "Unknown CLSID"
                         proc_name = process.get("process_name", "unknown")
                         self.com_events.append(f"{proc_name} instantiated COM object {clsid} from unbacked caller {caller_addr}")
@@ -314,12 +187,7 @@ class UnbackedCryptoOperations(Signature):
     evented = True
     ttps = ["T1027", "T1573"]
 
-    filter_apinames = {
-        "NtAllocateVirtualMemory",
-        "VirtualAlloc",
-        "VirtualAllocEx",
-        "NtFreeVirtualMemory",
-        "VirtualFree",
+    filter_apinames = UnbackedMemory.CALLS | {
         "CryptEncrypt",
         "CryptDecrypt",
         "BCryptEncrypt",
@@ -330,52 +198,14 @@ class UnbackedCryptoOperations(Signature):
     def __init__(self, *args, **kwargs):
         Signature.__init__(self, *args, **kwargs)
         self.ret = False
-        self.unbacked_ranges = {}
+        self.memory = UnbackedMemory()
         self.crypto_events = []
 
     def on_call(self, call, process):
         api = call["api"]
         pid = process.get("process_id")
 
-        if api in ("NtAllocateVirtualMemory", "VirtualAlloc"):
-            base_address = self.get_argument(call, "BaseAddress") or self.get_argument(call, "lpAddress")
-            region_size = self.get_argument(call, "RegionSize") or self.get_argument(call, "dwSize")
-            if base_address and region_size:
-                try:
-                    base_val = int(base_address, 16) if isinstance(base_address, str) else int(base_address)
-                    size_val = int(region_size, 16) if isinstance(region_size, str) else int(region_size)
-                    if pid not in self.unbacked_ranges:
-                        self.unbacked_ranges[pid] = []
-                    self.unbacked_ranges[pid].append((base_val, base_val + size_val))
-                except (ValueError, TypeError):
-                    pass
-            return
-
-        if api == "VirtualAllocEx":
-            base_address = self.get_argument(call, "lpAddress")
-            region_size = self.get_argument(call, "dwSize")
-            target_pid = self.get_argument(call, "hProcess")
-            if base_address and region_size and target_pid:
-                try:
-                    base_val = int(base_address, 16) if isinstance(base_address, str) else int(base_address)
-                    size_val = int(region_size, 16) if isinstance(region_size, str) else int(region_size)
-                    t_pid = int(target_pid, 16) if isinstance(target_pid, str) else int(target_pid)
-                    if t_pid not in self.unbacked_ranges:
-                        self.unbacked_ranges[t_pid] = []
-                    self.unbacked_ranges[t_pid].append((base_val, base_val + size_val))
-                except (ValueError, TypeError):
-                    pass
-            return
-
-        if api in ("NtFreeVirtualMemory", "VirtualFree"):
-            base_address = self.get_argument(call, "BaseAddress") or self.get_argument(call, "lpAddress")
-            if base_address:
-                try:
-                    base_val = int(base_address, 16) if isinstance(base_address, str) else int(base_address)
-                    if pid in self.unbacked_ranges:
-                        self.unbacked_ranges[pid] = [(s, e) for s, e in self.unbacked_ranges[pid] if s != base_val]
-                except (ValueError, TypeError):
-                    pass
+        if self.memory.follow(self, call, process):
             return
 
         if api in ("CryptEncrypt", "CryptDecrypt", "BCryptEncrypt", "BCryptDecrypt", "CryptHashData"):
@@ -383,7 +213,7 @@ class UnbackedCryptoOperations(Signature):
             if caller_addr:
                 try:
                     caller_val = int(caller_addr, 16) if isinstance(caller_addr, str) else int(caller_addr)
-                    if any(s <= caller_val <= e for s, e in self.unbacked_ranges.get(pid, [])):
+                    if self.memory.holds(process, caller_val):
                         proc_name = process.get("process_name", "unknown")
                         self.crypto_events.append(f"{proc_name} executed {api} from unbacked caller {caller_addr}")
                         self.mark_call()
@@ -408,12 +238,7 @@ class UnbackedServiceManipulation(Signature):
     evented = True
     ttps = ["T1543", "T1569"]
 
-    filter_apinames = {
-        "NtAllocateVirtualMemory",
-        "VirtualAlloc",
-        "VirtualAllocEx",
-        "NtFreeVirtualMemory",
-        "VirtualFree",
+    filter_apinames = UnbackedMemory.CALLS | {
         "OpenSCManagerA",
         "OpenSCManagerW",
         "CreateServiceA",
@@ -425,52 +250,14 @@ class UnbackedServiceManipulation(Signature):
     def __init__(self, *args, **kwargs):
         Signature.__init__(self, *args, **kwargs)
         self.ret = False
-        self.unbacked_ranges = {}
+        self.memory = UnbackedMemory()
         self.scm_events = []
 
     def on_call(self, call, process):
         api = call["api"]
         pid = process.get("process_id")
 
-        if api in ("NtAllocateVirtualMemory", "VirtualAlloc"):
-            base_address = self.get_argument(call, "BaseAddress") or self.get_argument(call, "lpAddress")
-            region_size = self.get_argument(call, "RegionSize") or self.get_argument(call, "dwSize")
-            if base_address and region_size:
-                try:
-                    base_val = int(base_address, 16) if isinstance(base_address, str) else int(base_address)
-                    size_val = int(region_size, 16) if isinstance(region_size, str) else int(region_size)
-                    if pid not in self.unbacked_ranges:
-                        self.unbacked_ranges[pid] = []
-                    self.unbacked_ranges[pid].append((base_val, base_val + size_val))
-                except (ValueError, TypeError):
-                    pass
-            return
-
-        if api == "VirtualAllocEx":
-            base_address = self.get_argument(call, "lpAddress")
-            region_size = self.get_argument(call, "dwSize")
-            target_pid = self.get_argument(call, "hProcess")
-            if base_address and region_size and target_pid:
-                try:
-                    base_val = int(base_address, 16) if isinstance(base_address, str) else int(base_address)
-                    size_val = int(region_size, 16) if isinstance(region_size, str) else int(region_size)
-                    t_pid = int(target_pid, 16) if isinstance(target_pid, str) else int(target_pid)
-                    if t_pid not in self.unbacked_ranges:
-                        self.unbacked_ranges[t_pid] = []
-                    self.unbacked_ranges[t_pid].append((base_val, base_val + size_val))
-                except (ValueError, TypeError):
-                    pass
-            return
-
-        if api in ("NtFreeVirtualMemory", "VirtualFree"):
-            base_address = self.get_argument(call, "BaseAddress") or self.get_argument(call, "lpAddress")
-            if base_address:
-                try:
-                    base_val = int(base_address, 16) if isinstance(base_address, str) else int(base_address)
-                    if pid in self.unbacked_ranges:
-                        self.unbacked_ranges[pid] = [(s, e) for s, e in self.unbacked_ranges[pid] if s != base_val]
-                except (ValueError, TypeError):
-                    pass
+        if self.memory.follow(self, call, process):
             return
 
         if api in (
@@ -485,7 +272,7 @@ class UnbackedServiceManipulation(Signature):
             if caller_addr:
                 try:
                     caller_val = int(caller_addr, 16) if isinstance(caller_addr, str) else int(caller_addr)
-                    if any(s <= caller_val <= e for s, e in self.unbacked_ranges.get(pid, [])):
+                    if self.memory.holds(process, caller_val):
                         machine_name = (
                             self.get_argument(call, "MachineName") or self.get_argument(call, "lpMachineName") or "Localhost"
                         )
@@ -519,12 +306,7 @@ class UnbackedFileDropping(Signature):
     evented = True
     ttps = ["T1105", "T1074"]
 
-    filter_apinames = {
-        "NtAllocateVirtualMemory",
-        "VirtualAlloc",
-        "VirtualAllocEx",
-        "NtFreeVirtualMemory",
-        "VirtualFree",
+    filter_apinames = UnbackedMemory.CALLS | {
         "NtWriteFile",
         "WriteFile",
     }
@@ -532,52 +314,14 @@ class UnbackedFileDropping(Signature):
     def __init__(self, *args, **kwargs):
         Signature.__init__(self, *args, **kwargs)
         self.ret = False
-        self.unbacked_ranges = {}
+        self.memory = UnbackedMemory()
         self.file_drops = []
 
     def on_call(self, call, process):
         api = call["api"]
         pid = process.get("process_id")
 
-        if api in ("NtAllocateVirtualMemory", "VirtualAlloc"):
-            base_address = self.get_argument(call, "BaseAddress") or self.get_argument(call, "lpAddress")
-            region_size = self.get_argument(call, "RegionSize") or self.get_argument(call, "dwSize")
-            if base_address and region_size:
-                try:
-                    base_val = int(base_address, 16) if isinstance(base_address, str) else int(base_address)
-                    size_val = int(region_size, 16) if isinstance(region_size, str) else int(region_size)
-                    if pid not in self.unbacked_ranges:
-                        self.unbacked_ranges[pid] = []
-                    self.unbacked_ranges[pid].append((base_val, base_val + size_val))
-                except (ValueError, TypeError):
-                    pass
-            return
-
-        if api == "VirtualAllocEx":
-            base_address = self.get_argument(call, "lpAddress")
-            region_size = self.get_argument(call, "dwSize")
-            target_pid = self.get_argument(call, "hProcess")
-            if base_address and region_size and target_pid:
-                try:
-                    base_val = int(base_address, 16) if isinstance(base_address, str) else int(base_address)
-                    size_val = int(region_size, 16) if isinstance(region_size, str) else int(region_size)
-                    t_pid = int(target_pid, 16) if isinstance(target_pid, str) else int(target_pid)
-                    if t_pid not in self.unbacked_ranges:
-                        self.unbacked_ranges[t_pid] = []
-                    self.unbacked_ranges[t_pid].append((base_val, base_val + size_val))
-                except (ValueError, TypeError):
-                    pass
-            return
-
-        if api in ("NtFreeVirtualMemory", "VirtualFree"):
-            base_address = self.get_argument(call, "BaseAddress") or self.get_argument(call, "lpAddress")
-            if base_address:
-                try:
-                    base_val = int(base_address, 16) if isinstance(base_address, str) else int(base_address)
-                    if pid in self.unbacked_ranges:
-                        self.unbacked_ranges[pid] = [(s, e) for s, e in self.unbacked_ranges[pid] if s != base_val]
-                except (ValueError, TypeError):
-                    pass
+        if self.memory.follow(self, call, process):
             return
 
         if api in ("NtWriteFile", "WriteFile"):
@@ -585,7 +329,7 @@ class UnbackedFileDropping(Signature):
             if caller_addr:
                 try:
                     caller_val = int(caller_addr, 16) if isinstance(caller_addr, str) else int(caller_addr)
-                    if any(s <= caller_val <= e for s, e in self.unbacked_ranges.get(pid, [])):
+                    if self.memory.holds(process, caller_val):
                         file_name = self.get_argument(call, "FileName") or self.get_argument(call, "HandleName") or "Unknown Handle"
                         proc_name = process.get("process_name", "unknown")
                         self.file_drops.append(f"{proc_name} wrote to file '{file_name}' from unbacked caller {caller_addr}")
@@ -611,12 +355,7 @@ class UnbackedDelayExecution(Signature):
     evented = True
     ttps = ["T1027", "T1497"]
 
-    filter_apinames = {
-        "NtAllocateVirtualMemory",
-        "VirtualAlloc",
-        "VirtualAllocEx",
-        "NtFreeVirtualMemory",
-        "VirtualFree",
+    filter_apinames = UnbackedMemory.CALLS | {
         "NtDelayExecution",
         "Sleep",
         "SleepEx",
@@ -627,52 +366,14 @@ class UnbackedDelayExecution(Signature):
     def __init__(self, *args, **kwargs):
         Signature.__init__(self, *args, **kwargs)
         self.ret = False
-        self.unbacked_ranges = {}
+        self.memory = UnbackedMemory()
         self.delay_events = set()
 
     def on_call(self, call, process):
         api = call["api"]
         pid = process.get("process_id")
 
-        if api in ("NtAllocateVirtualMemory", "VirtualAlloc"):
-            base_address = self.get_argument(call, "BaseAddress") or self.get_argument(call, "lpAddress")
-            region_size = self.get_argument(call, "RegionSize") or self.get_argument(call, "dwSize")
-            if base_address and region_size:
-                try:
-                    base_val = int(base_address, 16) if isinstance(base_address, str) else int(base_address)
-                    size_val = int(region_size, 16) if isinstance(region_size, str) else int(region_size)
-                    if pid not in self.unbacked_ranges:
-                        self.unbacked_ranges[pid] = []
-                    self.unbacked_ranges[pid].append((base_val, base_val + size_val))
-                except (ValueError, TypeError):
-                    pass
-            return
-
-        if api == "VirtualAllocEx":
-            base_address = self.get_argument(call, "lpAddress")
-            region_size = self.get_argument(call, "dwSize")
-            target_pid = self.get_argument(call, "hProcess")
-            if base_address and region_size and target_pid:
-                try:
-                    base_val = int(base_address, 16) if isinstance(base_address, str) else int(base_address)
-                    size_val = int(region_size, 16) if isinstance(region_size, str) else int(region_size)
-                    t_pid = int(target_pid, 16) if isinstance(target_pid, str) else int(target_pid)
-                    if t_pid not in self.unbacked_ranges:
-                        self.unbacked_ranges[t_pid] = []
-                    self.unbacked_ranges[t_pid].append((base_val, base_val + size_val))
-                except (ValueError, TypeError):
-                    pass
-            return
-
-        if api in ("NtFreeVirtualMemory", "VirtualFree"):
-            base_address = self.get_argument(call, "BaseAddress") or self.get_argument(call, "lpAddress")
-            if base_address:
-                try:
-                    base_val = int(base_address, 16) if isinstance(base_address, str) else int(base_address)
-                    if pid in self.unbacked_ranges:
-                        self.unbacked_ranges[pid] = [(s, e) for s, e in self.unbacked_ranges[pid] if s != base_val]
-                except (ValueError, TypeError):
-                    pass
+        if self.memory.follow(self, call, process):
             return
 
         if api in ("NtDelayExecution", "Sleep", "SleepEx", "WaitForSingleObject", "WaitForSingleObjectEx"):
@@ -680,7 +381,7 @@ class UnbackedDelayExecution(Signature):
             if caller_addr:
                 try:
                     caller_val = int(caller_addr, 16) if isinstance(caller_addr, str) else int(caller_addr)
-                    if any(s <= caller_val <= e for s, e in self.unbacked_ranges.get(pid, [])):
+                    if self.memory.holds(process, caller_val):
                         proc_name = process.get("process_name", "unknown")
                         delay_time = (
                             self.get_argument(call, "Milliseconds") or self.get_argument(call, "DelayInterval") or "Unknown Time"
@@ -710,12 +411,7 @@ class UnbackedWmiExecution(Signature):
     evented = True
     ttps = ["T1047"]
 
-    filter_apinames = {
-        "NtAllocateVirtualMemory",
-        "VirtualAlloc",
-        "VirtualAllocEx",
-        "NtFreeVirtualMemory",
-        "VirtualFree",
+    filter_apinames = UnbackedMemory.CALLS | {
         "IWbemServices_ExecMethod",
         "IWbemServices_ExecMethodAsync",
         "WMIExec",
@@ -725,52 +421,14 @@ class UnbackedWmiExecution(Signature):
     def __init__(self, *args, **kwargs):
         Signature.__init__(self, *args, **kwargs)
         self.ret = False
-        self.unbacked_ranges = {}
+        self.memory = UnbackedMemory()
         self.wmi_executions = []
 
     def on_call(self, call, process):
         api = call["api"]
         pid = process.get("process_id")
 
-        if api in ("NtAllocateVirtualMemory", "VirtualAlloc"):
-            base_address = self.get_argument(call, "BaseAddress") or self.get_argument(call, "lpAddress")
-            region_size = self.get_argument(call, "RegionSize") or self.get_argument(call, "dwSize")
-            if base_address and region_size:
-                try:
-                    base_val = int(base_address, 16) if isinstance(base_address, str) else int(base_address)
-                    size_val = int(region_size, 16) if isinstance(region_size, str) else int(region_size)
-                    if pid not in self.unbacked_ranges:
-                        self.unbacked_ranges[pid] = []
-                    self.unbacked_ranges[pid].append((base_val, base_val + size_val))
-                except (ValueError, TypeError):
-                    pass
-            return
-
-        if api == "VirtualAllocEx":
-            base_address = self.get_argument(call, "lpAddress")
-            region_size = self.get_argument(call, "dwSize")
-            target_pid = self.get_argument(call, "hProcess")
-            if base_address and region_size and target_pid:
-                try:
-                    base_val = int(base_address, 16) if isinstance(base_address, str) else int(base_address)
-                    size_val = int(region_size, 16) if isinstance(region_size, str) else int(region_size)
-                    t_pid = int(target_pid, 16) if isinstance(target_pid, str) else int(target_pid)
-                    if t_pid not in self.unbacked_ranges:
-                        self.unbacked_ranges[t_pid] = []
-                    self.unbacked_ranges[t_pid].append((base_val, base_val + size_val))
-                except (ValueError, TypeError):
-                    pass
-            return
-
-        if api in ("NtFreeVirtualMemory", "VirtualFree"):
-            base_address = self.get_argument(call, "BaseAddress") or self.get_argument(call, "lpAddress")
-            if base_address:
-                try:
-                    base_val = int(base_address, 16) if isinstance(base_address, str) else int(base_address)
-                    if pid in self.unbacked_ranges:
-                        self.unbacked_ranges[pid] = [(s, e) for s, e in self.unbacked_ranges[pid] if s != base_val]
-                except (ValueError, TypeError):
-                    pass
+        if self.memory.follow(self, call, process):
             return
 
         if api in ("IWbemServices_ExecMethod", "IWbemServices_ExecMethodAsync", "WMIExec", "WMIExecute"):
@@ -778,7 +436,7 @@ class UnbackedWmiExecution(Signature):
             if caller_addr:
                 try:
                     caller_val = int(caller_addr, 16) if isinstance(caller_addr, str) else int(caller_addr)
-                    if any(s <= caller_val <= e for s, e in self.unbacked_ranges.get(pid, [])):
+                    if self.memory.holds(process, caller_val):
                         obj_path = (
                             self.get_argument(call, "ObjectPath") or self.get_argument(call, "strObjectPath") or "Unknown Object"
                         )
@@ -811,12 +469,7 @@ class UnbackedProcessEnumeration(Signature):
     evented = True
     ttps = ["T1057"]
 
-    filter_apinames = {
-        "NtAllocateVirtualMemory",
-        "VirtualAlloc",
-        "VirtualAllocEx",
-        "NtFreeVirtualMemory",
-        "VirtualFree",
+    filter_apinames = UnbackedMemory.CALLS | {
         "CreateToolhelp32Snapshot",
         "EnumProcesses",
         "NtQuerySystemInformation",
@@ -828,7 +481,7 @@ class UnbackedProcessEnumeration(Signature):
     def __init__(self, *args, **kwargs):
         Signature.__init__(self, *args, **kwargs)
         self.ret = False
-        self.unbacked_ranges = {}
+        self.memory = UnbackedMemory()
         self.enum_events = []
         self.dotnet_pids = set()
 
@@ -842,45 +495,7 @@ class UnbackedProcessEnumeration(Signature):
                 self.dotnet_pids.add(pid)
             return
 
-        if api in ("NtAllocateVirtualMemory", "VirtualAlloc"):
-            base_address = self.get_argument(call, "BaseAddress") or self.get_argument(call, "lpAddress")
-            region_size = self.get_argument(call, "RegionSize") or self.get_argument(call, "dwSize")
-            if base_address and region_size:
-                try:
-                    base_val = int(base_address, 16) if isinstance(base_address, str) else int(base_address)
-                    size_val = int(region_size, 16) if isinstance(region_size, str) else int(region_size)
-                    if pid not in self.unbacked_ranges:
-                        self.unbacked_ranges[pid] = []
-                    self.unbacked_ranges[pid].append((base_val, base_val + size_val))
-                except (ValueError, TypeError):
-                    pass
-            return
-
-        if api == "VirtualAllocEx":
-            base_address = self.get_argument(call, "lpAddress")
-            region_size = self.get_argument(call, "dwSize")
-            target_pid = self.get_argument(call, "hProcess")
-            if base_address and region_size and target_pid:
-                try:
-                    base_val = int(base_address, 16) if isinstance(base_address, str) else int(base_address)
-                    size_val = int(region_size, 16) if isinstance(region_size, str) else int(region_size)
-                    t_pid = int(target_pid, 16) if isinstance(target_pid, str) else int(target_pid)
-                    if t_pid not in self.unbacked_ranges:
-                        self.unbacked_ranges[t_pid] = []
-                    self.unbacked_ranges[t_pid].append((base_val, base_val + size_val))
-                except (ValueError, TypeError):
-                    pass
-            return
-
-        if api in ("NtFreeVirtualMemory", "VirtualFree"):
-            base_address = self.get_argument(call, "BaseAddress") or self.get_argument(call, "lpAddress")
-            if base_address:
-                try:
-                    base_val = int(base_address, 16) if isinstance(base_address, str) else int(base_address)
-                    if pid in self.unbacked_ranges:
-                        self.unbacked_ranges[pid] = [(s, e) for s, e in self.unbacked_ranges[pid] if s != base_val]
-                except (ValueError, TypeError):
-                    pass
+        if self.memory.follow(self, call, process):
             return
 
         if api in (
@@ -894,7 +509,7 @@ class UnbackedProcessEnumeration(Signature):
             if caller_addr:
                 try:
                     caller_val = int(caller_addr, 16) if isinstance(caller_addr, str) else int(caller_addr)
-                    if any(s <= caller_val <= e for s, e in self.unbacked_ranges.get(pid, [])):
+                    if self.memory.holds(process, caller_val):
                         # For NtQuerySystemInformation only fire on class 5 (SystemProcessInformation)
                         if api == "NtQuerySystemInformation":
                             info_class = self.get_argument(call, "SystemInformationClass")
