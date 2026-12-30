@@ -40,8 +40,7 @@ def keep(signature, kind, text):
 class NetworkCnCHTTPSGeneric(Signature):
     name = "network_cnc_https_generic"
     description = "Establishes an encrypted HTTPS connection"
-    # So does every program that opens a page or looks for an update
-    severity = 1
+    severity = 2
     categories = ["network", "encryption"]
     authors = ["ditekshen"]
     minimum = "1.3"
@@ -63,7 +62,8 @@ class NetworkCnCHTTPSGeneric(Signature):
 
     def on_call(self, call, process):
         buff = self.get_argument(call, "Buffer")
-        if buff and not self.is_installed_program(process, (process["process_name"].lower(),)):
+        # Whichever program it is: curl.exe and powershell.exe are installed, and are what a sample without code of its own sends with
+        if buff:
             for verb in self.httpverbs:
                 if buff.startswith(verb):
                     keep(self, "http_request", buff)
