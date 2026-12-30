@@ -15,8 +15,6 @@
 
 from lib.cuckoo.common.abstracts import Signature
 
-from modules.signatures.utils import re
-
 
 class ModifyProxy(Signature):
     name = "modify_proxy"
@@ -31,47 +29,14 @@ class ModifyProxy(Signature):
 
     filter_analysistypes = set(["file"])
 
-    def __init__(self, *args, **kwargs):
-        Signature.__init__(self, *args, **kwargs)
-        self.proc_safelist = [
-            "acrobat.exe",
-            "winword.exe",
-            "excel.exe",
-            "powerpnt.exe",
-            "outlook.exe",
-            "acrord32.exe",
-            "acrord64.exe",
-            "wordview.exe",
-            "adobearm.exe",
-            "ai.exe",
-        ]
-        self.indicators = [
-            r".*\\SOFTWARE\\(Wow6432Node\\)?Microsoft\\Windows\\CurrentVersion\\Internet\\ Settings\\ProxyEnable$",
-            r".*\\SOFTWARE\\(Wow6432Node\\)?Microsoft\\Windows\\CurrentVersion\\Internet\\ Settings\\ProxyServer$",
-            r".*\\SOFTWARE\\(Wow6432Node\\)?Microsoft\\Windows\\CurrentVersion\\Internet\\ Settings\\ZoneMap\\ProxyBypass$",
-            r".*\\SOFTWARE\\(Wow6432Node\\)?Microsoft\\Windows\\CurrentVersion\\Internet\\ Settings\\ProxyOverride$",
-            r".*\\SOFTWARE\\(Wow6432Node\\)?Microsoft\\Windows\\CurrentVersion\\Internet\\ Settings\\Wpad\\.*",
-        ]
-        self.whitelist = [
-            r".*\\SOFTWARE\\(Wow6432Node\\)?Microsoft\\Windows\\CurrentVersion\\Internet\\ Settings\\Wpad\\WpadLastNetwork$",
-            r".*\\SOFTWARE\\(Wow6432Node\\)?Microsoft\\Windows\\CurrentVersion\\Internet\\ Settings\\Wpad\\[^\\]*\\WpadDecisionReason$",
-            r".*\\SOFTWARE\\(Wow6432Node\\)?Microsoft\\Windows\\CurrentVersion\\Internet\\ Settings\\Wpad\\[^\\]*\\WpadDecisionTime$",
-            r".*\\SOFTWARE\\(Wow6432Node\\)?Microsoft\\Windows\\CurrentVersion\\Internet\\ Settings\\Wpad\\[^\\]*\\WpadDecision$",
-            r".*\\SOFTWARE\\(Wow6432Node\\)?Microsoft\\Windows\\CurrentVersion\\Internet\\ Settings\\Wpad\\[^\\]*\\WpadNetworkName$",
-        ]
+    def run(self):
+        # Not ProxyEnable, ZoneMap\ProxyBypass and Wpad: WinINet writes those itself in every program that uses it
+        indicators = (
+            r".*\\SOFTWARE\\(Wow6432Node\\)?Microsoft\\Windows\\CurrentVersion\\Internet Settings\\ProxyServer$",
+            r".*\\SOFTWARE\\(Wow6432Node\\)?Microsoft\\Windows\\CurrentVersion\\Internet Settings\\ProxyOverride$",
+        )
+        for indicator in indicators:
+            for match in self.check_write_key(pattern=indicator, regex=True, all=True) or ():
+                self.data.append({"regkey": match})
 
-    def on_call(self, call, process):
-        if process["process_name"].lower() in self.proc_safelist:
-            return False
-        else:
-            for indicator in self.indicators:
-                matches = self.check_write_key(pattern=indicator, regex=True, all=True)
-                if matches:
-                    for match in matches:
-                        foundwhite = False
-                        for white in self.whitelist:
-                            if re.match(white, match, re.IGNORECASE):
-                                foundwhite = True
-                        if not foundwhite:
-                            self.mark_call()
-                            return True
+        return len(self.data) > 0

@@ -19,7 +19,8 @@ from lib.cuckoo.common.abstracts import Signature
 class BrowserHelperObject(Signature):
     name = "browser_helper_object"
     description = "Attempts to create or modify a Browser Helper Object"
-    severity = 3
+    # So do the installers of Office, Java and PDF readers, whose helper it is
+    severity = 1
     categories = ["browser"]
     authors = ["Kevin Ross"]
     minimum = "1.2"
@@ -29,7 +30,7 @@ class BrowserHelperObject(Signature):
 
     def run(self):
         if self.check_write_key(
-            pattern=r".*\\SOFTWARE\\(Wow6432Node\\)?Microsoft\\Windows\\CurrentVersion\\Explorer\\Browser\\ Helper\\ Objects\\.*",
+            pattern=r".*\\SOFTWARE\\(Wow6432Node\\)?Microsoft\\Windows\\CurrentVersion\\Explorer\\Browser Helper Objects\\.*",
             regex=True,
         ):
             return True

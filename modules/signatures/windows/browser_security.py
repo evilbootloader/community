@@ -20,6 +20,8 @@ class BrowserSecurity(Signature):
     name = "browser_security"
     description = "Attempts to modify browser security settings"
     severity = 3
+    # An administrator's script or an installer adds its site to the trusted ones as well: alone it makes no verdict of "banker"
+    confidence = 50
     categories = ["browser", "clickfraud", "banker"]
     authors = ["Kevin Ross", "Optiv"]
     minimum = "1.2"
@@ -32,27 +34,27 @@ class BrowserSecurity(Signature):
         if self.results["info"]["package"] in ["pdf"]:
             return False
 
-        safelist = ["zoom.exe"]
-
         reg_indicators = (
-            r".*\\SOFTWARE\\(Wow6432Node\\)?Microsoft\\Internet\\ Explorer\\Privacy\\EnableInPrivateMode$",
-            r".*\\SOFTWARE\\(Wow6432Node\\)?Microsoft\\Internet\\ Explorer\\PhishingFilter\\.*",
-            r".*\\SOFTWARE\\(Wow6432Node\\)?Microsoft\\Windows\\CurrentVersion\\Internet\\ Settings\\Zones\\[0-4]\\.*",
-            r".*\\SOFTWARE\\(Wow6432Node\\)?Microsoft\\Windows\\CurrentVersion\\Internet\\ Settings\\ZoneMap\\Domains\\.*",
-            r".*\\SOFTWARE\\(Wow6432Node\\)?Microsoft\\Windows\\CurrentVersion\\Internet\\ Settings\\ZoneMap\\EscDomains\\.*",
-            r".*\\SOFTWARE\\(Wow6432Node\\)?Microsoft\\Windows\\CurrentVersion\\Internet\\ Settings\\ZoneMap\\EscRanges\\.*",
-            r".*\\SOFTWARE\\(Wow6432Node\\)?Microsoft\\Windows\\CurrentVersion\\Internet\\ Settings\\ZoneMap\\IEHarden$",
-            r".*\\SOFTWARE\\(Wow6432Node\\)?Microsoft\\Windows\\CurrentVersion\\Internet\\ Settings\\CertificateRevocation$",
-            r".*\\SOFTWARE\\(Wow6432Node\\)?Microsoft\\Internet\\ Explorer\\Main\\NoUpdateCheck$",
-            r".*\\SOFTWARE\\(Wow6432Node\\)?Microsoft\\Internet\\ Explorer\\Security\\.*",
-            r".*\\SOFTWARE\\(Wow6432Node\\)?Microsoft\\Internet\\ Explorer\\Main\\FeatureControl\\.*",
+            r".*\\SOFTWARE\\(Wow6432Node\\)?Microsoft\\Internet Explorer\\Privacy\\EnableInPrivateMode$",
+            r".*\\SOFTWARE\\(Wow6432Node\\)?Microsoft\\Internet Explorer\\PhishingFilter\\.*",
+            r".*\\SOFTWARE\\(Wow6432Node\\)?Microsoft\\Windows\\CurrentVersion\\Internet Settings\\Zones\\[0-4]\\.*",
+            r".*\\SOFTWARE\\(Wow6432Node\\)?Microsoft\\Windows\\CurrentVersion\\Internet Settings\\ZoneMap\\Domains\\.+",
+            r".*\\SOFTWARE\\(Wow6432Node\\)?Microsoft\\Windows\\CurrentVersion\\Internet Settings\\ZoneMap\\EscDomains\\.+",
+            r".*\\SOFTWARE\\(Wow6432Node\\)?Microsoft\\Windows\\CurrentVersion\\Internet Settings\\ZoneMap\\EscRanges\\.+",
+            r".*\\SOFTWARE\\(Wow6432Node\\)?Microsoft\\Windows\\CurrentVersion\\Internet Settings\\ZoneMap\\IEHarden$",
+            r".*\\SOFTWARE\\(Wow6432Node\\)?Microsoft\\Windows\\CurrentVersion\\Internet Settings\\CertificateRevocation$",
+            r".*\\SOFTWARE\\(Wow6432Node\\)?Microsoft\\Internet Explorer\\Main\\NoUpdateCheck$",
+            r".*\\SOFTWARE\\(Wow6432Node\\)?Microsoft\\Internet Explorer\\Security\\.*",
+            r".*\\SOFTWARE\\(Wow6432Node\\)?Microsoft\\Internet Explorer\\Main\\FeatureControl\\.*",
         )
 
         for indicator in reg_indicators:
             regkeys = self.check_write_key(pattern=indicator, regex=True, all=True)
             if regkeys:
                 for regkey in regkeys:
-                    if not any(item in regkey.lower() for item in safelist):
+                    # Which IE a program's own window with a web page is to be like: most programs with one say it
+                    feature = regkey.lower().rpartition("\\featurecontrol\\")[2]
+                    if not feature.startswith("feature_browser_emulation") and not feature.endswith("\\zoom.exe"):
                         self.data.append({"regkey": regkey})
 
         if len(self.data) > 0:

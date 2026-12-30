@@ -21,7 +21,8 @@ from modules.signatures.utils import re
 class BrowserAddon(Signature):
     name = "browser_addon"
     description = "Installs a browser addon or extension"
-    severity = 2
+    # An installer registers the extension of its own program the same way
+    severity = 1
     categories = ["browser"]
     authors = ["Kevin Ross"]
     minimum = "1.2"
@@ -31,27 +32,20 @@ class BrowserAddon(Signature):
 
     def run(self):
         reg_indicators = [
-            r".*\\SOFTWARE\\(Wow6432Node\\)?Microsoft\\Internet\\ Explorer\\Toolbar\\.*",
+            # By its class. Explorer keeps the places of its own bars below this key too
+            r".*\\SOFTWARE\\(Wow6432Node\\)?Microsoft\\Internet Explorer\\Toolbar\\\{[^\\]*$",
             r".*\\SOFTWARE\\(Wow6432Node\\)?Mozilla\\Firefox\\Extensions\\.*",
             r".*\\SOFTWARE\\(Wow6432Node\\)?MozillaPlugins\\.*",
             r".*\\SOFTWARE\\(Wow6432Node\\)?Google\\Chrome\\Extensions\\.*",
-        ]
-        whitelist = [
-            r".*\\SOFTWARE\\(Wow6432Node\\)?Microsoft\\Internet\\ Explorer\\Toolbar\\Locked$",
+            r".*\\SOFTWARE\\(Wow6432Node\\)?Microsoft\\Edge\\Extensions\\.*",
         ]
         found = False
         for indicator in reg_indicators:
             reg_match = self.check_write_key(pattern=indicator, regex=True, all=True)
             if reg_match:
                 for match in reg_match:
-                    addit = True
-                    for white in whitelist:
-                        if not re.match(white, match, re.IGNORECASE):
-                            addit = False
-                            break
-                    if addit:
-                        self.data.append({"regkey": match})
-                        found = True
+                    self.data.append({"regkey": match})
+                    found = True
         return found
 
 
