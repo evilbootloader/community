@@ -29,35 +29,25 @@ class DeletesSystemStateBackup(Signature):
 
     filter_apinames = set(["CreateProcessInternalW", "ShellExecuteExW", "NtCreateUserProcess"])
 
+    @staticmethod
+    def _deletes(command):
+        return "wbadmin" in command and "delete" in command and ("systemstatebackup" in command or "catalog" in command)
+
     def on_call(self, call, process):
-        if call["api"] == "CreateProcessInternalW":
-            cmdline = self.get_argument(call, "CommandLine").lower()
-            if (
-                "wbadmin" in cmdline
-                and ("delete" in cmdline and "systemstatebackup" in cmdline)
-                or ("delete" in cmdline and "catalog" in cmdline)
-            ):
-                if self.pid:
-                    self.mark_call()
+        if call["api"] == "ShellExecuteExW":
+            command = "%s %s" % (self.get_argument(call, "FilePath"), self.get_argument(call, "Parameters"))
+        else:
+            command = self.get_argument(call, "CommandLine") or ""
+        if self._deletes(command.lower()):
+            if self.pid:
+                self.mark_call()
+            return True
+
+    def on_complete(self):
+        # A process made by a system call of the sample's own has no API's
+        # record: the kernel's command line of it is in the summary
+        for command in self.results.get("behavior", {}).get("summary", {}).get("executed_commands", []):
+            if self._deletes(command.lower()):
+                self.data.append({"command": command})
                 return True
-        if call["api"] == "NtCreateUserProcess":
-            cmdline = self.get_argument(call, "CommandLine").lower()
-            if (
-                "wbadmin" in cmdline
-                and ("delete" in cmdline and "systemstatebackup" in cmdline)
-                or ("delete" in cmdline and "catalog" in cmdline)
-            ):
-                if self.pid:
-                    self.mark_call()
-                return True
-        elif call["api"] == "ShellExecuteExW":
-            filepath = self.get_argument(call, "FilePath").lower()
-            params = self.get_argument(call, "Parameters").lower()
-            if (
-                "wbadmin" in filepath
-                and ("delete" in params and "systemstatebackup" in params)
-                or ("delete" in params and "catalog" in params)
-            ):
-                if self.pid:
-                    self.mark_call()
-                return True
+        return False
