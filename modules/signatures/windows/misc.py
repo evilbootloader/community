@@ -1,6 +1,13 @@
 from lib.cuckoo.common.abstracts import Signature
 
 
+def guests_own(signature, process, places):
+    """Whether `process` runs a program of the guest's own out of `places`, beginnings of a full path. That a folder's name is somewhere in
+    the path says nothing: the sample names its folders as it likes."""
+    path = (process.get("module_path") or "").lower()
+    return path.startswith(places) and signature.is_installed_program(process, (path.rpartition("\\")[2],))
+
+
 class SuspiciousExecutionViaMicrosoftExchangeTransportAgent(Signature):
     name = "Suspicious_Execution_Via_MicrosoftExchangeTransportAgent"
     description = (
@@ -166,12 +173,7 @@ class PotentialLocationDiscoveryViaUnusualProcess(Signature):
     filter_apinames = set(["CreateProcessInternalW"])
 
     def on_call(self, call, process):
-        pnameFullPath = process["module_path"].lower()
-        if (
-            "\\endpoint protection sdk\\endpointprotection.exe" not in pnameFullPath
-            and r"\\aemagent\\rmm.advancedthreatdetection\\dattoav\\endpoint protection sdk\\endpointprotection.exe"
-            not in pnameFullPath
-        ):
+        if not self.is_installed_program(process, ("endpointprotection.exe",)):
             if call["api"] == "CreateProcessInternalW":
                 cmdline = self.get_argument(call, "CommandLine")
                 lower = cmdline.lower()
@@ -265,10 +267,10 @@ class AMSIBypassViaCOMRegistry(Signature):
         "https://blog.sonicwall.com/en-us/2023/03/asyncrat-variant-includes-cryptostealer-capabilites/",
     ]
 
-    filter_apinames = set(["RegSetValueExA", "RegSetValueExW"])
+    filter_apinames = set(["RegSetValueExA", "RegSetValueExW", "NtSetValueKey"])
 
     def on_call(self, call, _):
-        if call["api"] in ("RegSetValueExA", "RegSetValueExW"):
+        if call["api"] in ("RegSetValueExA", "RegSetValueExW", "NtSetValueKey"):
             regKeyPath = self.get_argument(call, "FullName").lower()
             buf = self.get_argument(call, "Buffer")
             if "{fdb00e52-a214-4aa1-8fba-4357bb0072ec}\\inprocserver" in regKeyPath and buf != "amsi.dll":
@@ -289,37 +291,36 @@ class LoadDLLViaControlPanel(Signature):
         "https://github.com/elastic/protections-artifacts/blob/main/behavior/rules/windows/defense_evasion_dll_control_panel_items_registry_modification.toml"
     ]
 
-    filter_apinames = set(["RegSetValueExA", "RegSetValueExW"])
+    filter_apinames = set(["RegSetValueExA", "RegSetValueExW", "NtSetValueKey"])
 
     def __init__(self, *args, **kwargs):
         Signature.__init__(self, *args, **kwargs)
         self.detected = False
-        self.falseProcess = ("svchost.exe", "drvinst.exe", "msiexec.exe")
+        self.falseProcess = ("svchost.exe", "drvinst.exe")
+        self.installed = ("c:\\windows\\system32\\", "c:\\windows\\syswow64\\", "%systemroot%\\system32\\", "c:\\program files\\",
+                          "c:\\program files (x86)\\", "%programfiles%\\", "%programfiles(x86)%\\")
 
     def on_call(self, call, process):
         if not (
-            process["process_name"].lower in self.falseProcess
-            or r"windows\\system32\\driverstore\\filerepository" in process["module_path"].lower()
+            self.is_installed_program(process, self.falseProcess)
+            or guests_own(self, process, "c:\\windows\\system32\\driverstore\\filerepository\\")
         ):
 
-            if call["api"] in ("RegSetValueExA", "RegSetValueExW"):
+            if call["api"] in ("RegSetValueExA", "RegSetValueExW", "NtSetValueKey"):
                 regKeyPath = self.get_argument(call, "FullName").lower()
                 buf = self.get_argument(call, "Buffer")
                 type = self.get_argument(call, "Type")
 
-                if (
-                    any(
-                        key in regKeyPath
-                        for key in (
-                            r"software\\microsoft\\windows\\currentversion\\control panel\\cpls",
-                            r"software\\microsoft\\windows\\currentversion\\control panel\\cpls\\",
-                        )
-                    )
-                    and not buf != ""
-                    and not type != "4"
-                ):
-                    self.data.append({"regkey": regKeyPath})
-                    return True
+                if "microsoft\\windows\\currentversion\\control panel\\cpls\\" in regKeyPath and buf and type != "4":
+                    self.data.append({"regkey": regKeyPath, "value": buf})
+                    if not buf.lower().lstrip('"').startswith(self.installed):
+                        return True
+                    self.detected = True
+
+    def on_complete(self):
+        # The installer of a driver or a program registers its own panel so. Above 70, `bypass` alone makes a report malicious
+        self.severity, self.confidence = 1, 60
+        return self.detected
 
 
 class DLLHijackingViaWaaSMedicSvcCOMTypeLib(Signature):
@@ -336,16 +337,16 @@ class DLLHijackingViaWaaSMedicSvcCOMTypeLib(Signature):
         "https://github.com/elastic/protections-artifacts/blob/main/behavior/rules/windows/defense_evasion_waasmedicsvc_com_type_lib_hijack.toml",
     ]
 
-    filter_apinames = set(["RegSetValueExA", "RegSetValueExW"])
+    filter_apinames = set(["RegSetValueExA", "RegSetValueExW", "NtSetValueKey"])
 
     def on_call(self, call, process):
-        if not r"\\Windows\\System32\\svchost.exe" in process["module_path"]:
-            if call["api"] in ("RegSetValueExA", "RegSetValueExW"):
+        if not self.is_installed_program(process, ("svchost.exe",)):
+            if call["api"] in ("RegSetValueExA", "RegSetValueExW", "NtSetValueKey"):
                 regKeyPath = self.get_argument(call, "FullName").lower()
-                buf = self.get_argument(call, "Buffer")
+                buf = self.get_argument(call, "Buffer") or ""
                 if (
-                    r"\\software\\classes\\typelib\\{3ff1aab8-f3d8-11d4-825d-00104b3646c0}\\" in regKeyPath and buf.endswith(".dll")
-                ) and not buf.endswith("WaaSMedicPS.dll"):
+                    "\\software\\classes\\typelib\\{3ff1aab8-f3d8-11d4-825d-00104b3646c0}\\" in regKeyPath and buf.lower().endswith(".dll")
+                ) and buf.lower() not in ("c:\\windows\\system32\\waasmedicps.dll", "%systemroot%\\system32\\waasmedicps.dll"):
                     self.data.append({"Value": buf})
                     return True
 
@@ -394,8 +395,8 @@ class StoreExecutableRegistry(Signature):
             bufLen = self.get_argument(call, "BufferLength")
 
             if not (
-                "\\Program Files (x86)\\Schneider Electric\\Software Update\\SoftwareUpdate.exe" in process["module_path"]
-                and valueName == "FusTMP"
+                valueName == "FusTMP"
+                and guests_own(self, process, "c:\\program files (x86)\\schneider electric\\software update\\softwareupdate.exe")
             ):
                 buf = self.get_argument(call, "Buffer")
                 if buf and buf.startswith("MZ\\x90\\x00") and int(bufLen) >= 100:
@@ -793,38 +794,27 @@ class AccessAutoLogonsViaRegistry(Signature):
         "https://github.com/elastic/protections-artifacts/blob/main/behavior/rules/windows/credential_access_autologons_access_attempt_via_registry.toml"
     ]
 
-    filter_apinames = set(["RegSetValueExW", "RegQueryValueExW", "NtSetValueKey"])
+    filter_apinames = set(["RegQueryValueExA", "RegQueryValueExW", "NtQueryValueKey"])
 
     def __init__(self, *args, **kwargs):
         Signature.__init__(self, *args, **kwargs)
         self.detected = False
+        # None that does what the sample tells it (cmd.exe, PowerShell, regedit.exe, WMI)
         self.whitelistProcessPaths = (
-            r"\\windows\\system32\\logonui.exe",
-            r"\\sources\\setuphost.exe",
-            r"\\sources\\setupplatform.exe",
-            r"\\sources\\windowsupdatebox.exe",
-            r"\\windows\\system32\\svchost.exe",
-            r"\\windows\\system32\\wbem\\wmiprvse.exe",
-            r"\\windows\\syswow64\\wbem\\wmiprvse.exe",
-            r"\\windows\\system32\\musnotification.exe",
-            r"\\windows\\syswow64\\musnotification.exe",
-            r"\\windows\\system32\\wsmprovhost.exe",
-            r"\\windows\\system32\\conhost.exe",
-            r"\\windows\\system32\\securityhealthsystray.exe",
-            r"\\windows\\regedit.exe",
-            "\\program files\\",
-            "\\program files (x86)\\",
-            r"\\windows\\system32\\cmd.exe",
-            r"\\windows\\system32\\windowspowershell\\",
-            r"\\programdata\\microsoft\\windows defender\\platform\\",
-            r"\\users\\*\\appdata\\local\\microsoft\\onedrive\\onedrive.exe",
+            "c:\\windows\\system32\\logonui.exe",
+            "c:\\windows\\system32\\svchost.exe",
+            "c:\\windows\\system32\\musnotification.exe",
+            "c:\\windows\\syswow64\\musnotification.exe",
+            "c:\\windows\\system32\\securityhealthsystray.exe",
+            "c:\\program files\\",
+            "c:\\program files (x86)\\",
         )
 
     def on_call(self, call, process):
-        if not any(path in process["module_path"].lower() for path in self.whitelistProcessPaths):
-            if call["api"].startswith("RegQueryValueEx") or call["api"].startswith("NtSetValueKey"):
+        if not guests_own(self, process, self.whitelistProcessPaths):
+            if call["api"].startswith("RegQueryValueEx") or call["api"].startswith("NtQueryValueKey"):
                 keyName = self.get_argument(call, "FullName")
-                if r"\\microsoft\\windows nt\\currentversion\\winlogon\\defaultpassword" in keyName.lower():
+                if "\\microsoft\\windows nt\\currentversion\\winlogon\\defaultpassword" in keyName.lower():
                     if self.pid:
                         self.mark_call()
                     return True
@@ -849,25 +839,23 @@ class CredentialAccessViaWindowsCredentialHistory(Signature):
         Signature.__init__(self, *args, **kwargs)
         self.detected = False
         self.whitelistProcessPaths = (
-            "\\program files\\",
-            "\\program files (x86)\\",
-            r"\\windows\\system32\\lsass.exe",
-            r"\\windows\\system32\\svchost.exe",
-            r"\\windows\\system32\\robocopy.exe",
-            r"\\windows\\ccmcache\\",
-            r"\\windows\\ccm\\",
-            r"\\windows\\explorer.exe",
-            r"\\programdata\\microsoft\\windows defender\\",
-            r"\\windows\\system32\\werfault.exe",
-            r"\\windows\\syswow64\\werfault.exe",
-            r"\\windows\\system32\\dllhost.exe",
-            r"\\windows\\system32\\sdclt.exe",
-            r"\\windows\\system32\\pickerhost.exe",
-            r"\\windows\\system32\\mrt.exe",
+            "c:\\program files\\",
+            "c:\\program files (x86)\\",
+            "c:\\windows\\system32\\lsass.exe",
+            "c:\\windows\\system32\\svchost.exe",
+            "c:\\windows\\ccmcache\\",
+            "c:\\windows\\ccm\\",
+            "c:\\windows\\explorer.exe",
+            "c:\\windows\\system32\\werfault.exe",
+            "c:\\windows\\syswow64\\werfault.exe",
+            "c:\\windows\\system32\\dllhost.exe",
+            "c:\\windows\\system32\\sdclt.exe",
+            "c:\\windows\\system32\\pickerhost.exe",
+            "c:\\windows\\system32\\mrt.exe",
         )
 
     def on_call(self, call, process):
-        if not any(path in process["module_path"].lower() for path in self.whitelistProcessPaths):
+        if not guests_own(self, process, self.whitelistProcessPaths):
             if call["api"] == "NtCreateFile":
                 fileName = self.get_argument(call, "FileName")
                 handle = int(self.get_argument(call, "FileHandle"), 16)
@@ -892,19 +880,19 @@ class AccessBootKeyViaRegistry(Signature):
         "https://github.com/elastic/protections-artifacts/blob/main/behavior/rules/windows/credential_access_system_bootkey_registry_access.toml"
     ]
 
-    filter_apinames = set(["RegSetValueExW", "RegQueryValueExW"])
+    filter_apinames = set(["RegQueryValueExA", "RegQueryValueExW", "RegQueryInfoKeyA", "RegQueryInfoKeyW", "NtQueryKey", "NtOpenKey", "NtOpenKeyEx"])
 
     def __init__(self, *args, **kwargs):
         Signature.__init__(self, *args, **kwargs)
         self.detected = False
-        self.whitelistProcessPaths = (r"\\windows\\system32\\lsass.exe", r"\\windows\\system32\\svchost.exe")
-        self.regKeys = (r"\\control\\lsa\\skew1", "\\control\\lsa\\jd", "\\control\\lsa\\jdlsa\\gbg")
+        self.whitelistProcessPaths = ("c:\\windows\\system32\\lsass.exe", "c:\\windows\\system32\\svchost.exe")
+        self.regKeys = ("\\control\\lsa\\skew1", "\\control\\lsa\\jd", "\\control\\lsa\\gbg", "\\control\\lsa\\data")
 
     def on_call(self, call, process):
-        if not any(path in process["module_path"].lower() for path in self.whitelistProcessPaths):
-            if call["api"].startswith("RegQueryValueEx"):
-                keyName = self.get_argument(call, "FullName")
-                if any(key in keyName.lower() for key in self.regKeys):
+        if not guests_own(self, process, self.whitelistProcessPaths):
+            keyName = (self.get_argument(call, "FullName") or "").lower()
+            if keyName:
+                if any(keyName.endswith(key) or key + "\\" in keyName for key in self.regKeys):
                     if self.pid:
                         self.mark_call()
                     return True

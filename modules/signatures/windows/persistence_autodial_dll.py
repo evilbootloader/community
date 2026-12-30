@@ -15,12 +15,15 @@ class PersistenceViaAutodialDLLRegistry(Signature):
         "https://decoded.avast.io/luigicamastra/operation-dragon-castling-apt-group-targeting-betting-companies/",
     ]
 
-    filter_apinames = set(["RegSetValueExA", "RegSetValueExW"])
+    filter_apinames = set(["RegSetValueExA", "RegSetValueExW", "NtSetValueKey"])
 
     def on_call(self, call, _):
-        if call["api"] in ("RegSetValueExA", "RegSetValueExW"):
+        if call["api"] in ("RegSetValueExA", "RegSetValueExW", "NtSetValueKey"):
             regKeyPath = self.get_argument(call, "FullName").lower()
-            buf = self.get_argument(call, "Buffer")
-
-            if r"\\services\\winsock2\\parameters\\autodialdll" in regKeyPath and not "rasadhlp.dll" in buf:
+            buf = self.get_argument(call, "Buffer") or ""
+            # The value Windows has there, and not a file of that name somewhere else
+            if "\\services\\winsock2\\parameters\\autodialdll" in regKeyPath and buf.lower() not in (
+                "rasadhlp.dll", "c:\\windows\\system32\\rasadhlp.dll", "%systemroot%\\system32\\rasadhlp.dll"
+            ):
+                self.data.append({"regkey": regKeyPath, "value": buf})
                 return True

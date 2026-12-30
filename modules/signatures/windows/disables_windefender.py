@@ -220,34 +220,33 @@ class AddWindowsDefenderExclusions(Signature):
     filter_apinames = set(["RegSetValueExA", "RegSetValueExW", "NtSetValueKey"])
 
     def on_call(self, call, process):
-        if not r"\\windows\\microsoft.net" in process["module_path"].lower():
-            regKeyPath = self.get_argument(call, "FullName").lower()
-            valueName = self.get_argument(call, "ValueName")
-            buf = self.get_argument(call, "Buffer")
-            if buf == "0" and (
-                r"software\\policies\\microsoft\\windows defender\\exclusions\\extensions\\" in regKeyPath
-                and any(
-                    extension in valueName
-                    for extension in (
-                        "exe",
-                        "pif",
-                        "scr",
-                        "js",
-                        "vbs",
-                        "wsh",
-                        "hta",
-                        "cpl",
-                        "jse",
-                        "vbe",
-                        "bat",
-                        "cmd",
-                        "dll",
-                        "ps1",
-                    )
+        regKeyPath = self.get_argument(call, "FullName").lower()
+        valueName = (self.get_argument(call, "ValueName") or "").lower()
+        buf = self.get_argument(call, "Buffer")
+        if buf == "0" and (
+            "microsoft\\windows defender\\exclusions\\extensions\\" in regKeyPath
+            and any(
+                extension in valueName
+                for extension in (
+                    "exe",
+                    "pif",
+                    "scr",
+                    "js",
+                    "vbs",
+                    "wsh",
+                    "hta",
+                    "cpl",
+                    "jse",
+                    "vbe",
+                    "bat",
+                    "cmd",
+                    "dll",
+                    "ps1",
                 )
-            ):
-                self.data.append({"regkey": regKeyPath})
-                return True
+            )
+        ):
+            self.data.append({"regkey": regKeyPath})
+            return True
 
 
 class RemovesWindowsDefenderUpdates(Signature):

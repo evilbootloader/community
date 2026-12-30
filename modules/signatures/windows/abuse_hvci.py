@@ -14,11 +14,14 @@ class PendingFileRenameOperations(Signature):
         "https://github.com/elastic/protections-artifacts/blob/main/behavior/rules/windows/defense_evasion_allowprotectedrenames_registry_modification.toml",
     ]
 
-    filter_apinames = set(["RegSetValueExA", "RegSetValueExW"])
+    filter_apinames = set(["RegSetValueExA", "RegSetValueExW", "NtSetValueKey"])
 
     def on_call(self, call, process):
-        if not any(path in process["module_path"] for path in ("\\Program Files\\", "\\Program Files (86)\\")):
-            if call["api"] in ("RegSetValueExA", "RegSetValueExW"):
+        path = (process.get("module_path") or "").lower()
+        # A folder of that name can be anywhere, and the sample can write into the real one
+        if not (path.startswith(("c:\\program files\\", "c:\\program files (x86)\\"))
+                and self.is_installed_program(process, (path.rpartition("\\")[2],))):
+            if call["api"] in ("RegSetValueExA", "RegSetValueExW", "NtSetValueKey"):
                 regKeyPath = self.get_argument(call, "FullName").lower()
                 buf = self.get_argument(call, "Buffer")
                 if "allowprotectedrenames" in regKeyPath and buf == "1":
@@ -40,13 +43,13 @@ class DisableDriverViaHVCIDisallowedImages(Signature):
         "https://github.com/elastic/protections-artifacts/blob/main/behavior/rules/windows/defense_evasion_attempt_to_disable_driver_via_hvcidisallowedimages.toml",
     ]
 
-    filter_apinames = set(["RegSetValueExA", "RegSetValueExW"])
+    filter_apinames = set(["RegSetValueExA", "RegSetValueExW", "NtSetValueKey"])
 
     def on_call(self, call, _):
-        if call["api"] in ("RegSetValueExA", "RegSetValueExW"):
+        if call["api"] in ("RegSetValueExA", "RegSetValueExW", "NtSetValueKey"):
             regKeyPath = self.get_argument(call, "FullName").lower()
-            buf = self.get_argument(call, "Buffer")
-            if "hvcidisallowedimages" in regKeyPath and ".sys" in buf:
+            buf = self.get_argument(call, "Buffer") or ""
+            if "hvcidisallowedimages" in regKeyPath and ".sys" in buf.lower():
                 self.data.append({"Value": buf})
                 return True
 
@@ -65,16 +68,16 @@ class DisableDriverViaBlocklist(Signature):
         "https://github.com/elastic/protections-artifacts/blob/main/behavior/rules/windows/defense_evasion_attempt_to_disable_windows_driver_blocklist_via_registry.toml",
     ]
 
-    filter_apinames = set(["RegSetValueExA", "RegSetValueExW"])
+    filter_apinames = set(["RegSetValueExA", "RegSetValueExW", "NtSetValueKey"])
 
     def __init__(self, *args, **kwargs):
         Signature.__init__(self, *args, **kwargs)
         self.detected = False
-        self.falseProcess = ("securityhealthservice", "ikernel.exe")
+        self.falseProcess = ("securityhealthservice.exe", "ikernel.exe")
 
     def on_call(self, call, process):
-        if process["process_name"].lower() not in self.falseProcess:
-            if call["api"] in ("RegSetValueExA", "RegSetValueExW"):
+        if not self.is_installed_program(process, self.falseProcess):
+            if call["api"] in ("RegSetValueExA", "RegSetValueExW", "NtSetValueKey"):
                 regKeyPath = self.get_argument(call, "FullName").lower()
                 buf = self.get_argument(call, "Buffer")
                 if "\\ci\\config\\vulnerabledriverblocklistenable" in regKeyPath and buf == "0":
@@ -96,7 +99,7 @@ class DisableHypervisorProtectedCodeIntegrity(Signature):
         "https://github.com/elastic/protections-artifacts/blob/main/behavior/rules/windows/defense_evasion_disabling_hypervisor_protected_code_integrity_via_registry.toml",
     ]
 
-    filter_apinames = set(["RegSetValueExA", "RegSetValueExW"])
+    filter_apinames = set(["RegSetValueExA", "RegSetValueExW", "NtSetValueKey"])
 
     def __init__(self, *args, **kwargs):
         Signature.__init__(self, *args, **kwargs)
@@ -109,20 +112,19 @@ class DisableHypervisorProtectedCodeIntegrity(Signature):
             "mbamessagecenter.exe",
             "aisuite3.exe",
             "ikernel.exe",
-            "regedit.exe",
         )
 
     def on_call(self, call, process):
-        if not process["process_name"].lower in self.falseProcess:
-            if call["api"] in ("RegSetValueExA", "RegSetValueExW"):
+        if not self.is_installed_program(process, self.falseProcess):
+            if call["api"] in ("RegSetValueExA", "RegSetValueExW", "NtSetValueKey"):
                 regKeyPath = self.get_argument(call, "FullName").lower()
                 buf = self.get_argument(call, "Buffer")
                 if (
                     any(
                         key in regKeyPath
                         for key in (
-                            r"\\deviceguard\\hypervisorenforcedcodeintegrity",
-                            r"\\deviceguard\\scenarios\\hypervisorenforcedcodeintegrity\\enabled",
+                            "\\deviceguard\\hypervisorenforcedcodeintegrity",
+                            "\\deviceguard\\scenarios\\hypervisorenforcedcodeintegrity\\enabled",
                         )
                     )
                     and buf == "0"
