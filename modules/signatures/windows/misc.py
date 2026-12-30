@@ -550,7 +550,9 @@ class MountCopyToWebDavShare(Signature):
             lower = cmdline.lower()
             if (
                 ("explorer.exe" in lower and "\\" in lower and "@" in lower)
-                or ("net.exe" in lower and "use" in lower)
+                # `net use Z: \\server\share` is Windows' own kind of share; WebDAV is `\\server@SSL\x`, `\\server\DavWWWRoot`, `https://server`
+                or ((use := re.search(r'\bnet1?(?:\.exe)?"?\s+use\s', lower))
+                    and re.search(r"https?:|@ssl|\\\\[^\\\s]+@\d|davwwwroot|\\\\webdav", lower[use.end():]))
                 or (any(arg in lower for arg in ("http", "webdav")) and "/user" in lower and "//localhost" not in lower)
                 or (
                     any(proc in lower for proc in ("expand.exe", "xcopy.exe", "cmd.exe"))
