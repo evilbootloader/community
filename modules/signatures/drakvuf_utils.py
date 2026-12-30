@@ -158,12 +158,13 @@ F_DUPFD = (0, 1030)     # and F_DUPFD_CLOEXEC
 
 PROT_READ, PROT_WRITE, PROT_EXEC = 0x1, 0x2, 0x4
 MAP_SHARED, MAP_PRIVATE, MAP_FIXED, MAP_ANONYMOUS, MAP_HUGETLB = 0x01, 0x02, 0x10, 0x20, 0x40000
+MAP_DENYWRITE = 0x800       # the kernel ignores it, and ld.so alone still says it, of every library
 _MASK_NAMES = {
     "PROT_NONE": 0, "PROT_READ": PROT_READ, "PROT_WRITE": PROT_WRITE, "PROT_EXEC": PROT_EXEC,
     "PROT_SEM": 0x8, "PROT_GROWSDOWN": 0x01000000, "PROT_GROWSUP": 0x02000000,
     "MAP_SHARED": MAP_SHARED, "MAP_PRIVATE": MAP_PRIVATE, "MAP_SHARED_VALIDATE": 0x03, "MAP_FIXED": MAP_FIXED,
     "MAP_ANONYMOUS": MAP_ANONYMOUS, "MAP_ANON": MAP_ANONYMOUS, "MAP_32BIT": 0x40, "MAP_GROWSDOWN": 0x100,
-    "MAP_DENYWRITE": 0x800, "MAP_EXECUTABLE": 0x1000, "MAP_LOCKED": 0x2000, "MAP_NORESERVE": 0x4000,
+    "MAP_DENYWRITE": MAP_DENYWRITE, "MAP_EXECUTABLE": 0x1000, "MAP_LOCKED": 0x2000, "MAP_NORESERVE": 0x4000,
     "MAP_POPULATE": 0x8000, "MAP_NONBLOCK": 0x10000, "MAP_STACK": 0x20000, "MAP_HUGETLB": MAP_HUGETLB,
     "MAP_SYNC": 0x80000, "MAP_FIXED_NOREPLACE": 0x100000, "MAP_UNINITIALIZED": 0x4000000,
 }
@@ -1007,8 +1008,8 @@ _TAKES_FILES = re.compile(r"^(?:--(?:install|unpack|record-avail|update-avail|me
 _APT_CONFIGURATION = re.compile(r"\s(?:-c|--config-file)[=\s]*([^\s=]\S*)")
 # Where every run writes, its locks and what it downloaded: after one with a package of the sample's the next is no other for that
 _BOOKS = ("/var/cache/", "/var/lib/")
-# Two names of one file that no record of a trace tells of: a system's /bin was a link to usr/bin before it, and a mount
-# point stays as it was given (linux_paths looks up the names of files)
+# Two names of one file that linux_paths leaves as they are: a system's /bin was a link to usr/bin before the trace, a mount
+# point stays as it was given, and so does a write by /proc/1/root (its `keep_init_root`)
 _MERGED = re.compile(r"^/(?=(?:s?bin|lib(?:32|64|x32)?)(?:/|$))")
 _PROC_ROOT = re.compile(r"^/proc/(?:self|thread-self|[0-9]+)/root(?=/|$)")
 _PTRACE_WRITES = frozenset(("PTRACE_POKETEXT", "PTRACE_POKEDATA", "PTRACE_POKEUSER", "PTRACE_SETREGS", "PTRACE_SETREGSET"))
@@ -1016,7 +1017,7 @@ _PTRACE_WRITES = frozenset(("PTRACE_POKETEXT", "PTRACE_POKEDATA", "PTRACE_POKEUS
 
 def _one_name(path):
     """The name Programs has a file under."""
-    return _MERGED.sub("/usr/", "/" + path.lstrip("/")) if path.startswith("/") else path
+    return _MERGED.sub("/usr/", "/" + _PROC_ROOT.sub("", path).lstrip("/")) if path.startswith("/") else path
 
 
 class ManagerRun:
@@ -1112,7 +1113,9 @@ class Programs:
             if child is not None and child != pid:
                 self.born.setdefault((child, seqid), []).append((state[:3], pid in self.taken))
         elif service in MMAP_SERVICES:
-            if (state[1] is not None or state[0] in PROCESS_TOOLS) and (mask_bits(arg(call, "prot")) or 0) & PROT_EXEC:
+            # A library's code can be in its relocations, and nothing of its file mapped to run
+            if (state[1] is not None or state[0] in PROCESS_TOOLS) and (
+                    (mask_bits(arg(call, "prot")) or 0) & PROT_EXEC or (mmap_flags(call) or 0) & MAP_DENYWRITE):
                 self._loads(pid, state[1], path_of(call) or _clean(arg(call, "FileName")))
         elif service in ("ptrace", "__x64_sys_ptrace", "process_vm_writev"):
             target = to_int(arg(call, "TargetPID", "pid"))
@@ -1126,7 +1129,7 @@ class Programs:
             if flags & MS_MGC_MSK == MS_MGC_VAL:
                 flags &= ~MS_MGC_MSK
             if target and ok(call) and not flags & MS_REMOUNT and (flags & MS_BIND or not flags & MS_PROPAGATION):
-                point = _one_name(_PROC_ROOT.sub("", resolve(target, call.get("cwd"))).rstrip("/"))
+                point = _one_name(resolve(target, call.get("cwd"))).rstrip("/")
                 self.trees.setdefault(point, set()).add(state[2])
         else:
             if state[0] in _PYTHON_MANAGERS and state[1] is not None and service in OPEN_SERVICES and ok(call) \
