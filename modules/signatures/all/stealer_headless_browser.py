@@ -4,14 +4,6 @@ from lib.cuckoo.common.abstracts import Signature
 
 BROWSER_RE = re.compile(r"(?<!\w)(?:chrome|brave|msedge|firefox|opera)\.exe", re.IGNORECASE)
 
-SUSPICIOUS_PARENT_RE = re.compile(
-    r"\\(?:Temp|AppData|ProgramData|Users\\[^\\]+\\(?:AppData|Downloads)|Users\\Public)\\", re.IGNORECASE
-)
-
-LEGITIMATE_LAUNCHERS = re.compile(
-    r"(?:GoogleUpdate|BraveUpdate|MicrosoftEdgeUpdate|BraveCrashHandler|setup|installer)\.exe$", re.IGNORECASE
-)
-
 
 class BrowserCredentialTheftHeadless(Signature):
     name = "browser_credential_theft_headless"
@@ -54,22 +46,25 @@ class BrowserCredentialTheftHeadless(Signature):
         # Require suspicious parent — find via process tree
         suspicious_parent = None
         processes = self.results.get("behavior", {}).get("processes", []) or []
-        proc_by_pid = {p["process_id"]: p for p in processes if p.get("process_id") is not None}
+        # By the number of the process, for a PID can have been several
+        by_seqid = {p["seqid"]: p for p in processes if p.get("seqid") is not None}
+        by_pid = {p["process_id"]: p for p in processes if p.get("process_id") is not None}
 
         for proc in processes:
-            path = proc.get("module_path", "") or proc.get("process_name", "") or ""
-            if not BROWSER_RE.search(path):
+            if not BROWSER_RE.search(proc.get("module_path", "") or proc.get("process_name", "") or ""):
                 continue
-            parent_id = proc.get("parent_id")
-            if parent_id is None:
-                continue
-            parent = proc_by_pid.get(parent_id)
-            if parent:
-                parent_path = parent.get("module_path", "") or ""
-                if SUSPICIOUS_PARENT_RE.search(parent_path) and not LEGITIMATE_LAUNCHERS.search(parent_path):
-                    suspicious_parent = parent_path
-                    self.data.append({"suspicious_parent": parent_path})
+            # Up to who had it started: a shell in between is Windows' own. No program is left out by the name of its file
+            seen = []
+            while proc is not None and proc not in seen:
+                seen.append(proc)
+                name = (proc.get("process_name") or "").lower()
+                if len(seen) > 1 and proc.get("module_path") and not self.is_installed_program(proc, (name,)):
+                    suspicious_parent = proc["module_path"]
                     break
+                proc = by_seqid.get(proc["parent_seqid"]) if proc.get("parent_seqid") is not None else by_pid.get(proc.get("parent_id"))
+            if suspicious_parent:
+                self.data.append({"suspicious_parent": suspicious_parent})
+                break
 
         # Also accept if 3+ browsers launched headless (multi-browser sweep = high confidence
         # even without confirmed parent — covers cases where process tree is incomplete)
