@@ -920,7 +920,9 @@ class FileLineage:
     runs what it downloaded, and neither the chmod nor the exec names the
     file the other does. Followed through rename and link syscalls and
     through mv, cp, ln and install command lines (an old trace's renameat2
-    has no readable new name); fed with every call after the FdTable."""
+    has no readable new name). A command line is what was asked for: whether
+    the mv moved anything its rename says, and until then the file has both
+    names. Fed with every call after the FdTable."""
 
     APIS = FdTable.APIS | OPEN_SERVICES | RENAME_SERVICES | LINK_SERVICES | CHMOD_SERVICES | {"do_execveat_common"}
 
@@ -948,9 +950,8 @@ class FileLineage:
             cwd = info["cwd"]
             for target in chmod_x_targets(info["cmdline"]):
                 self._note(resolve(target, cwd), "made_executable_by", label(process))
-            program = base(info["cmdline"])
             for source, destination in moved_files(info):
-                self._carry(resolve(source, cwd), resolve(destination, cwd), move=program == "mv")
+                self._carry(resolve(source, cwd), resolve(destination, cwd), move=False)
             return
         if not ok(call):
             return
