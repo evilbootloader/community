@@ -64,8 +64,8 @@ class ChromiumBrowserExtensionDirectory(Signature):
         ret = False
         cmdlines = self.results.get("behavior", {}).get("summary", {}).get("executed_commands", [])
         for cmdline in cmdlines:
-            lower = cmdline.lower()
-            if "--load-extension=" in lower:
+            # Chromium takes a switch with two dashes, with one and with a slash
+            if re.search(r"""(?:^|[\s"'])(?:--?|/)load-extension=""", cmdline, re.I):
                 ret = True
                 self.data.append({"command": cmdline})
 
