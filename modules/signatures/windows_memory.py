@@ -345,9 +345,10 @@ class UnbackedMemory:
             if base not in names:
                 insort(bases, base)
             names[base] = name = path.rpartition("\\")[2]
+            # Of the file alone: a process that was injected into, or that the
+            # shell started for the launch, has the guest's own as well
             if name in self.JITS and not sig.is_installed_program(
-                    {"module_path": path if path[1:2] == ":" else "c:" + path, "seqid": process.get("seqid"),
-                     "process_id": process.get("process_id")}, self.JITS):
+                    {"module_path": path if path[1:2] == ":" else "c:" + path}, self.JITS):
                 names[base] = ""        # one the sample brought
 
     def _changed(self, sig, call, process, api):

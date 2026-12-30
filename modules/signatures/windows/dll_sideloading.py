@@ -54,8 +54,9 @@ class DLLLoadSuspiciousDirectory(Signature):
                 # The kernel's name of the file, without the volume
                 if dllnamelower.startswith("\\"):
                     dllnamelower = "c:" + dllnamelower
-                # Where programs are installed, unless this run wrote it there
-                installed = self.is_installed_program({**process, "module_path": dllnamelower}, (dllnamelower.rpartition("\\")[2],))
+                # Where programs are installed, unless this run wrote it there: of
+                # the file alone, whatever got into the process
+                installed = self.is_installed_program({"module_path": dllnamelower}, (dllnamelower.rpartition("\\")[2],))
                 written = self.results["behavior"]["summary"].get("write_files") or []
                 is_ignored = installed or (
                     any(dllnamelower.startswith(d) for d in self.ignore_directories)
