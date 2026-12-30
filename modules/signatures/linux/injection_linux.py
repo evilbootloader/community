@@ -2,7 +2,7 @@
 # memory of a running process written, or where it runs set, by a process
 # that did not start it.
 
-from bisect import bisect_left
+from bisect import bisect_left, bisect_right
 
 from modules.signatures.drakvuf_utils import (
     O_ACCMODE, O_PATH, O_RDWR, O_WRONLY, OPEN_SERVICES, KernelSignature, PtraceCalls, arg, call_time, label, memory_of,
@@ -33,14 +33,15 @@ class _Tree:
     sample could use up: from then on its own children were reported as
     targets, and filled the list before the daemon it then wrote into."""
 
-    # The entries of one number looked at for one call: a number is given
-    # out again, and a sample chooses how often
+    # The entries of one number looked at for one call, the last that began
+    # before it: a number is given out again, and a sample chooses how often
     MAX_SAME = 64
 
     def __init__(self, entries):
         entries = self.entries = [p for p in entries if isinstance(p, dict)]
         self.index = {id(p): i for i, p in enumerate(entries)}
         self.by_seqid, self.by_pid, self.by_thread = {}, {}, {}
+        self.by_start = {}      # number -> [(start, entry)] of those that had it, made when it is asked for
         for i, process in enumerate(entries):
             if process.get("seqid") is not None:
                 self.by_seqid.setdefault(process["seqid"], i)
@@ -88,30 +89,39 @@ class _Tree:
             found = (self.by_pid.get(process.get("process_id")) or [None])[-1]
         return found
 
-    def _ran(self, entry, when):
-        """Whether the process ran at `when`, as far as the report says."""
-        started, ended = self.entries[entry].get("started_ts"), self.entries[entry].get("exited_ts")
-        return ((not isinstance(started, (int, float)) or started <= when + 0.001)      # a call's time is cut to the ms
-                and (not isinstance(ended, (int, float)) or when <= ended))
+    def _had(self, number, when):
+        """The entries that had `number` at `when`, as far as the report
+        says; with no time to go by, the last that had it."""
+        entries = self.by_start.get(number)
+        if entries is None:
+            entries = self.by_start[number] = []
+            for entry in {*self.by_pid.get(number, ()), *self.by_thread.get(number, ())}:
+                started = self.entries[entry].get("started_ts")
+                entries.append((started if isinstance(started, (int, float)) else float("-inf"), entry))
+            entries.sort()
+        if when is None:
+            return [entry for _, entry in entries[-self.MAX_SAME:]]
+        end = bisect_right(entries, (when + 0.001, len(self.entries)))      # a call's time is cut to the ms
+        there = [entry for _, entry in entries[max(0, end - self.MAX_SAME):end]]
+        return [entry for entry in there if not isinstance(self.entries[entry].get("exited_ts"), (int, float))
+                or when <= self.entries[entry]["exited_ts"]]
 
     def under(self, number, process, call=None):
         """Whether `number` -- a process's, or a thread's -- is `process`,
         one it started or one under those, or a thread of theirs. Of the
-        processes that had the number, those that ran at `call` are asked,
-        where any did: with all of them, a daemon that was given the number
-        of the sample's dead child was the sample's own child (the third
-        review of 2026-12-27)."""
+        processes that had the number, those that ran at `call` are asked:
+        with all of them, a daemon that was given the number of the sample's
+        dead child was the sample's own child (the third review of
+        2026-12-27), and so was one whose number the sample's children had
+        after it. Where none ran, the target is one the report does not
+        have, and not the caller's."""
         if number == process.get("process_id"):
             return True
         above = self.of(process)
         if above is None or self.enter[above] is None:
             return False
         first, last = self.enter[above], self.leave[above]
-        entries = {*self.by_pid.get(number, [])[-self.MAX_SAME:], *self.by_thread.get(number, [])[-self.MAX_SAME:]}
-        when = call_time(call) if call is not None and len(entries) > 1 else None
-        if when is not None:
-            entries = {entry for entry in entries if self._ran(entry, when)} or entries
-        for entry in entries:
+        for entry in self._had(number, call_time(call) if call is not None else None):
             if self.enter[entry] is not None and first <= self.enter[entry] and self.leave[entry] <= last:
                 return True
         return False
