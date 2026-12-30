@@ -15,6 +15,7 @@
 
 from lib.cuckoo.common.abstracts import Signature
 
+from modules.signatures.all.network_http import goes_to, leads
 from modules.signatures.utils import re
 
 
@@ -33,13 +34,14 @@ class NetworkHTTPPOST(Signature):
     def on_complete(self):
         safelist = [
             "microsoft.com",
-            r"windowsupdate\.com",
+            "windowsupdate.com",
             "adobe.com",
         ]
+        known = leads(self.results)
 
         if "network" in self.results and "http" in self.results["network"]:
             for http in self.results["network"]["http"]:
-                if any(safelisted in http["host"] for safelisted in safelist):
+                if goes_to(http, safelist, known):
                     continue
 
                 if http["method"] == "POST":
@@ -69,11 +71,8 @@ class NetworkCnCHTTP(Signature):
     filter_analysistypes = set(["file"])
 
     def run(self):
-        whitelist = [
-            r"^http://.*\.microsoft\.com/.*",
-            r"^http://.*\.windowsupdate\.com/.*",
-            r"http://.*\.adobe\.com/.*",
-        ]
+        whitelist = ["microsoft.com", "windowsupdate.com", "adobe.com", "www.msftconnecttest.com", "www.msftncsi.com"]
+        known = leads(self.results)
 
         # HTTP request Features. Done like this due to for loop appending data each time instead of once so we wait to end of checks to add summary of anomalies
         post_noreferer = False
@@ -82,29 +81,27 @@ class NetworkCnCHTTP(Signature):
         version1 = False
         iphost = False
 
-        # Scoring
-        cnc_score = 0
         suspectrequest = []
 
         if "network" in self.results and "http" in self.results["network"]:
             for req in self.results["network"]["http"]:
-                is_whitelisted = False
-                for white in whitelist:
-                    if re.match(white, req["uri"], re.IGNORECASE):
-                        is_whitelisted = True
+                is_whitelisted = goes_to(req, whitelist, known)
+                # Of this request, and only what is known of it: one the capture does not have has no headers in the report
+                cnc_score = 0
+                headers = req["data"].lower()
 
                 # Check HTTP features
                 request = req["uri"]
                 ip = re.compile(r"^http\:\/\/\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}")
-                if not is_whitelisted and req["method"] == "POST" and "Referer:" not in req["data"]:
+                if not is_whitelisted and req["method"] == "POST" and headers and "\nreferer:" not in headers:
                     post_noreferer = True
                     cnc_score += 1
 
-                if not is_whitelisted and req["method"] == "POST" and "User-Agent:" not in req["data"]:
+                if not is_whitelisted and req["method"] == "POST" and headers and "\nuser-agent:" not in headers:
                     post_nouseragent += 1
                     cnc_score += 1
 
-                if not is_whitelisted and req["method"] == "GET" and "User-Agent:" not in req["data"]:
+                if not is_whitelisted and req["method"] == "GET" and headers and "\nuser-agent:" not in headers:
                     get_nouseragent = True
                     cnc_score += 1
 

@@ -15,7 +15,21 @@
 
 from lib.cuckoo.common.abstracts import Signature
 
-from modules.signatures.utils import re
+
+def leads(results):
+    """{(host, address)} of what the guest was told by DNS, and of what a service of Windows was seen to ask for."""
+    network = results.get("network", {})
+    found = {(dns["request"].lower().rstrip("."), answer.get("data")) for dns in network.get("dns", []) for answer in dns["answers"]}
+    return found | {(str(s.get("host")).lower(), s.get("dst")) for s in network.get("services", [])}
+
+
+def goes_to(req, hosts, known):
+    """Whether a request went to one of `hosts` or below it. The Host header is the sample's text: it counts where the name leads to the
+    address that the request went to. Without an address the host is the one a library was told to connect to."""
+    host = (req.get("host") or "").lower().partition(":")[0].rstrip(".")
+    if not any(("." + host).endswith("." + name) for name in hosts):
+        return False
+    return not req.get("dst") or (host, req["dst"]) in known
 
 
 class NetworkHTTP(Signature):
@@ -33,22 +47,25 @@ class NetworkHTTP(Signature):
 
     def run(self):
         urls = []
+        known = leads(self.results)
+        # The last two: Windows' test whether there is a network
         whitelist = [
-            r"^http://(crl|ctldl)\.microsoft\.com/.*",
-            r"^http://www\.microsoft\.com/.*\.crl$",
-            r"^http://ctldl\.windowsupdate\.com/.*",
-            r"^http://go\.microsoft\.com/.*",
+            "crl.microsoft.com",
+            "ctldl.microsoft.com",
+            "ctldl.windowsupdate.com",
+            "go.microsoft.com",
+            "www.msftconnecttest.com",
+            "www.msftncsi.com",
         ]
         if "file" in self.results.get("target", {}):
             if "PDF" in self.results["target"]["file"].get("type", "") or self.results["info"]["package"] == "pdf":
-                whitelist.append(r"^http://.*\.adobe\.com/.*")
+                whitelist.append("adobe.com")
 
         if "network" in self.results and "http" in self.results["network"]:
             for req in self.results["network"]["http"]:
-                is_whitelisted = False
-                for white in whitelist:
-                    if re.match(white, req["uri"], re.IGNORECASE):
-                        is_whitelisted = True
+                is_whitelisted = goes_to(req, whitelist, known) or (
+                    req["uri"].lower().endswith(".crl") and "?" not in req["uri"] and goes_to(req, ["www.microsoft.com"], known)
+                )
                 if not is_whitelisted and req["uri"] not in urls:
                     urls.append(req["uri"])
 
