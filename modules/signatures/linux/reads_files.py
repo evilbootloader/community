@@ -4,7 +4,7 @@
 # through the opens before it (and filetracer's FileName).
 
 from lib.cuckoo.common.abstracts import Signature
-from modules.signatures.drakvuf_utils import FdTable, arg, label, name, ok
+from modules.signatures.drakvuf_utils import FdTable, arg, label, name, ok, with_rest
 
 PSEUDO = ("/proc/", "/sys/", "/dev/", "/run/", "/etc/ld.so.cache", "/usr/lib/locale/", "/usr/share/locale/")
 
@@ -47,3 +47,6 @@ class LinuxReadsFiles(Signature):
 
     def on_complete(self):
         return bool(self.files)
+
+    def as_result(self):
+        return with_rest(Signature.as_result(self), len(self.files) - 50)

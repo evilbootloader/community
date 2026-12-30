@@ -3,7 +3,7 @@
 # argument names and compared return values as strings ("0").
 
 from lib.cuckoo.common.abstracts import Signature
-from modules.signatures.drakvuf_utils import FdTable, OPEN_SERVICES, O_CREAT, O_TRUNC, arg, label, name, ok, open_flags, path_of, to_int
+from modules.signatures.drakvuf_utils import FdTable, OPEN_SERVICES, O_CREAT, O_TRUNC, arg, label, name, ok, open_flags, path_of, to_int, with_rest
 
 
 class LinuxDeletesFiles(Signature):
@@ -56,3 +56,6 @@ class LinuxDeletesFiles(Signature):
 
     def on_complete(self):
         return bool(self.deleted)
+
+    def as_result(self):
+        return with_rest(Signature.as_result(self), len(self.deleted) - 50)

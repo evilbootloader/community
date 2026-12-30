@@ -1299,13 +1299,21 @@ class Programs:
 # --- signature bases ----------------------------------------------------------
 
 
+def with_rest(result, count):
+    """A signature's result, with a last entry for the `count` it found and
+    does not list: fifty decoys looked like all there was. (`left_out` is of
+    what evidence.py cuts for its size, and that makes a report incomplete.)"""
+    return dict(result, data=[*result["data"], {"not_listed": count}]) if count > 0 else result
+
+
 class DrakvufSignature(Signature):
     """A signature over DRAKVUF's calls: its evidence collected once per
     distinct entry, and matched at the end if there is any.
 
-    `data` is what the report lists, MAX_DATA of them. What a signature
-    decides at the end it decides on `entries()`, which is all: fifty
-    harmless files written first hid the sshd replaced after them."""
+    `data` is what the report lists, MAX_DATA of them and at the end how
+    many more there are. What a signature decides at the end it decides on
+    `entries()`, which is all: fifty harmless files written first hid the
+    sshd replaced after them."""
 
     name = None     # a base: never loaded (RunSignatures._should_load_signature)
     evented = True
@@ -1357,6 +1365,9 @@ class DrakvufSignature(Signature):
 
     def on_complete(self):
         return bool(self._hits)
+
+    def as_result(self):
+        return with_rest(Signature.as_result(self), len(self._hits) - self.MAX_DATA)
 
 
 class KernelSignature(DrakvufSignature):
