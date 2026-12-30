@@ -356,7 +356,7 @@ class UnbackedNtdllUnhooking(Signature):
                 prot_val = int(new_prot, 16) if isinstance(new_prot, str) and new_prot.startswith("0x") else int(new_prot)
                 # PAGE_READWRITE (0x04), PAGE_WRITECOPY (0x08),
                 # PAGE_EXECUTE_READWRITE (0x40), PAGE_EXECUTE_WRITECOPY (0x80)
-                if prot_val in (0x04, 0x08, 0x40, 0x80):
+                if prot_val & 0xFF in (0x04, 0x08, 0x40, 0x80):       # with any modifier
                     if pid not in self._pid_phases:
                         self._pid_phases[pid] = set()
                     self._pid_phases[pid].add("protect")
