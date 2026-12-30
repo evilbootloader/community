@@ -51,8 +51,7 @@ class MouseMovementDetect(Signature):
         ]
 
     def on_call(self, call, process):
-        pname = process["process_name"].lower()
-        if pname not in self.ignoreprocs:
+        if not self.is_installed_program(process, self.ignoreprocs):
             xpos = self.get_argument(call, "x")
             ypos = self.get_argument(call, "y")
 

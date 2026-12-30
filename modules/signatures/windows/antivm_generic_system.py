@@ -49,8 +49,7 @@ class AntiVMSystem(Signature):
         ]
 
     def on_call(self, call, process):
-        pname = process["process_name"].lower()
-        if pname in self.office_proc_list:
+        if self.is_installed_program(process, self.office_proc_list):
             return False
         else:
             match = self.check_argument_call(

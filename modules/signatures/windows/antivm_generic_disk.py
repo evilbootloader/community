@@ -49,7 +49,7 @@ class DiskInformation(Signature):
         ]
 
     def on_call(self, call, process):
-        if process["process_name"].lower() in self.office_proc_list:
+        if self.is_installed_program(process, self.office_proc_list):
             return False
 
         ioctls = [

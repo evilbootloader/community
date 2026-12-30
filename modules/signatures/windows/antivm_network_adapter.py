@@ -47,7 +47,7 @@ class NetworkAdapters(Signature):
         ]
 
     def on_call(self, _, process):
-        if process["process_name"].lower() not in self.safelistprocs:
+        if not self.is_installed_program(process, self.safelistprocs):
             if self.pid:
                 self.mark_call()
             return True

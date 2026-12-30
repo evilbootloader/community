@@ -48,12 +48,8 @@ class UIAutomationCoreLoad(Signature):
         )
 
     def on_call(self, call, process):
-        pname = (process.get("process_name") or "").lower()
-        if pname in self.fp_excluded_procs:
-            return
-
         dllname = (self.get_argument(call, "FileName") or "").lower()
-        if self.target in dllname:
+        if self.target in dllname and not self.is_installed_program(process, self.fp_excluded_procs):
             if self.pid:
                 self.mark_call()
             return True
