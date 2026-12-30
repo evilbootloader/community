@@ -51,6 +51,8 @@ class AntiVMCPU(Signature):
             "acrord32.exe",
             "acrord64.exe",
             "acrobat.exe",
+            # For its report of a program that crashed
+            "werfault.exe",
         ]
 
     def on_call(self, call, process):
