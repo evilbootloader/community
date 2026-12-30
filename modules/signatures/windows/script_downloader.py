@@ -25,9 +25,11 @@ def runs_scripts(signature, call, process):
         source = (signature.get_argument(call, "ExistingFileName") or signature.get_argument(call, "pwszExistingFileName") or "").lower()
         target = (signature.get_argument(call, "NewFileName") or signature.get_argument(call, "pwszNewFileName") or "").lower()
         if source.rpartition("\\")[2] in SCRIPT_HOSTS or source in signature.copies:
-            signature.copies.add(target)
+            # The name alone where the call was given no whole path
+            signature.copies.add(target if target[1:2] == ":" else target.rpartition("\\")[2])
         return False
-    return process["process_name"].lower() in SCRIPT_HOSTS or (process.get("module_path") or "").lower() in signature.copies
+    names = {process["process_name"].lower(), (process.get("module_path") or "").lower()}
+    return not names.isdisjoint(SCRIPT_HOSTS) or not names.isdisjoint(signature.copies)
 
 
 class ScriptNetworkActvity(Signature):
