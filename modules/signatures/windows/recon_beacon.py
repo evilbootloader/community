@@ -37,6 +37,10 @@ class Recon_Beacon(Signature):
     # A name of an account that says nothing: as a word it is in any program's requests, `/user/login`
     COMMON = {"admin", "administrator", "default", "guest", "home", "owner", "pc", "public", "root", "system", "test", "user", "users"}
 
+    # A name of a computer that is a word of requests too, `m365-device-desktop-light.png`: only in capitals, as
+    # Windows has it
+    WORDS = {"computer", "desktop", "laptop", "notebook", "office", "server", "win10", "win11", "windows", "workstation"}
+
     filter_apinames = {
         "HttpOpenRequestA",
         "HttpOpenRequestW",
@@ -58,7 +62,12 @@ class Recon_Beacon(Signature):
             names = [name for name in names if name and name.lower() not in self.COMMON]
             # As a word of its own: DESKTOP-1 is not in DESKTOP-10
             self.names = (
-                re.compile("(?<![a-z0-9])(?:%s)(?![a-z0-9])" % "|".join(re.escape(name) for name in names), re.IGNORECASE)
+                re.compile(
+                    "(?<![A-Za-z0-9])(?:%s)(?![A-Za-z0-9])"
+                    % "|".join(
+                        re.escape(name.upper()) if name.lower() in self.WORDS else "(?i:%s)" % re.escape(name) for name in names
+                    )
+                )
                 if names
                 else False
             )

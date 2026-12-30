@@ -38,6 +38,11 @@ class DEPBypass(Signature):
     # none of the two, and nor is the code of an image, where Office, Chrome and .NET put their hooks.
     USES = {"STACK": "the stack of the calling thread", "IMAGE_DATA": "the data of an image"}
 
+    # An image's data counts where the program could write to it and not run it. Windows makes a page of wow64cpu.dll
+    # that is only read executable in every 32-bit process, and Chrome and PowerShell one of theirs. What it was is
+    # not known of a call that went past ntdll: that one counts.
+    WRITABLE = {0x04, 0x08}     # PAGE_READWRITE, PAGE_WRITECOPY
+
     def __init__(self, *args, **kwargs):
         Signature.__init__(self, *args, **kwargs)
         self.found = {}
@@ -46,6 +51,11 @@ class DEPBypass(Signature):
         memory = self.USES.get(self.get_argument(call, "MemUse"))
         if memory is None or not call["status"]:
             return
+        before = self.get_raw_argument(call, "OldProtection")
+        if self.get_argument(call, "MemUse") == "IMAGE_DATA" and before is not None:
+            # Without the modifiers (PAGE_GUARD and those above it)
+            if int(str(before), 16) & 0xFF not in self.WRITABLE:
+                return
         self.found[f"{process['process_name']}:{process['process_id']}", memory] = True
         if self.pid:
             self.mark_call()
