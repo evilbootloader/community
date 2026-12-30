@@ -19,8 +19,8 @@ from lib.cuckoo.common.abstracts import Signature
 class WineDetectFunc(Signature):
     name = "antiemu_wine_func"
     description = "Detects the presence of Wine emulator via function name"
-    # Not 3: game libraries, browsers and ports of Unix programs ask for it too, to work around Wine
-    severity = 2
+    # Not more: curl.exe of Windows itself asks for it (2026-12-29), and so do game libraries and ports of Unix programs, to work around Wine
+    severity = 1
     categories = ["anti-emulation"]
     authors = ["Optiv"]
     minimum = "1.0"
