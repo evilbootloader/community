@@ -19,7 +19,8 @@ from lib.cuckoo.common.abstracts import Signature
 class SetupAPIDiskInformation(Signature):
     name = "antivm_generic_disk_setupapi"
     description = "Queries information on disks for anti-virtualization via Device Information APIs"
-    severity = 3
+    # Backup and disc burning programs and driver setups list them too: no name of a virtual machine is asked for
+    severity = 1
     categories = ["anti-vm"]
     authors = ["Optiv"]
     minimum = "1.3"
@@ -32,8 +33,14 @@ class SetupAPIDiskInformation(Signature):
     filter_apinames = set(["SetupDiGetClassDevsA", "SetupDiGetClassDevsW"])
 
     def on_call(self, call, process):
-        known = self.get_argument(call, "Known")
-        if known and known in ("DiskDrive", "CDROM"):
+        # The setup classes DiskDrive and CDROM, and the interface classes of the same
+        guid = (self.get_argument(call, "ClassGuid") or "").strip('"{}').upper()
+        if guid in (
+            "4D36E967-E325-11CE-BFC1-08002BE10318",
+            "4D36E965-E325-11CE-BFC1-08002BE10318",
+            "53F56307-B6BF-11D0-94F2-00A0C91EFB8B",
+            "53F56308-B6BF-11D0-94F2-00A0C91EFB8B",
+        ):
             if self.pid:
                 self.mark_call()
             return True

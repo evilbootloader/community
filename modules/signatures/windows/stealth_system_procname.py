@@ -14,6 +14,7 @@
 # along with this program.  If not, see <http://www.gnu.org/licenses/>.
 
 from lib.cuckoo.common.abstracts import Signature
+from modules.signatures.utils import re
 
 
 class StealthSystemProcName(Signature):
@@ -26,9 +27,6 @@ class StealthSystemProcName(Signature):
     minimum = "1.2"
     ttps = ["T1036"]
     mbcs = ["C0017"]
-    evented = True
-
-    filter_apinames = set(["CreateProcessInternalW", "ShellExecuteExW"])
 
     def __init__(self, *args, **kwargs):
         Signature.__init__(self, *args, **kwargs)
@@ -40,19 +38,16 @@ class StealthSystemProcName(Signature):
             "services.exe",
             "svchost.exe",
             "taskmgr.exe",
-            "winlogin.exe",
+            "winlogon.exe",
         ]
 
-    def on_call(self, call, _):
-        filepath = self.get_argument(call, "filepath")
-        if filepath:
-            filepath = filepath.lower()
-        else:
-            return False
-        for systemproc in self.systemprocs:
-            if filepath.endswith(systemproc):
-                if not filepath.endswith("svchost.exe"):
+    def run(self):
+        # By the file the kernel started, whatever call or service did it. explorer.exe is in Windows itself
+        for process in self.results.get("behavior", {}).get("processes", []):
+            folder, _, name = (process.get("module_path") or "").lower().rpartition("\\")
+            home = r"\\windows(\\syswow64)?$" if name == "explorer.exe" else r"\\windows\\(system32|syswow64)$"
+            if name in self.systemprocs and folder and not re.match(r"([a-z]:|\\device\\harddiskvolume\d+|\\systemroot)?" + home, folder):
+                if name != "svchost.exe":
                     self.severity = 3
-                if self.pid:
-                    self.mark_call()
-                return True
+                self.data.append({"process": process["module_path"]})
+        return bool(self.data)

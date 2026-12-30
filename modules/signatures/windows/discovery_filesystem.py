@@ -14,6 +14,7 @@
 # along with this program.  If not, see <http://www.gnu.org/licenses/>.
 
 from lib.cuckoo.common.abstracts import Signature
+from modules.signatures.utils import re
 
 
 class FolderEnumeration(Signature):
@@ -28,19 +29,28 @@ class FolderEnumeration(Signature):
     enabled = True
     ttps = ["T1083"]
 
-    def run(self):
-        targeted_folders = set()
-        pattern = r"(?i).*?(Users|Documents|Desktop|Downloads|Music|Videos|Pictures|AppData).*\\\*.*"
-        matches = self.check_file(pattern=pattern, regex=True, all=True)
+    # The list of files has no search patterns
+    filter_apinames = set(["FindFirstFileA", "FindFirstFileW", "FindFirstFileExA", "FindFirstFileExW"])
 
-        if matches:
-            for match in matches:
-                folder = match.rsplit("\\", 1)[0].lower()
-                if folder not in targeted_folders:
-                    targeted_folders.add(folder)
-                    self.data.append({"target_folder": match})
+    def __init__(self, *args, **kwargs):
+        Signature.__init__(self, *args, **kwargs)
+        self.targeted_folders = set()
+        self.personal = set()
 
-        if len(targeted_folders) > 10:
+    def on_call(self, call, process):
+        # Only the Ex forms have CAPE's name for it
+        name = self.get_argument(call, "FileName") or self.get_argument(call, "lpFileName") or ""
+        folder, _, pattern = name.lower().rpartition("\\")
+        match = re.match(r"(?:\\\\\?\\)?[a-z]:\\users(?:\\[^\\]+(?:\\onedrive[^\\]*)?(?:\\([^\\]+))?)?", folder)
+        if "*" not in pattern or not match:
+            return None
+        if match.group(1) in ("documents", "desktop", "downloads", "music", "videos", "pictures"):
+            self.personal.add(match.group(1))
+        if folder not in self.targeted_folders and len(self.targeted_folders) <= 10:
+            self.targeted_folders.add(folder)
+            self.data.append({"target_folder": name})
+            if self.pid:
+                self.mark_call()
+        # Several kinds of them: a browser lists many folders of its own profile, an editor those of one project
+        if len(self.targeted_folders) > 10 and len(self.personal) > 2:
             return True
-
-        return False

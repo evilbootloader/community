@@ -19,7 +19,9 @@ from lib.cuckoo.common.abstracts import Signature
 class AntiVMCPU(Signature):
     name = "antivm_generic_cpu"
     description = "Checks the CPU name from registry, possibly for anti-virtualization"
-    severity = 3
+    # Installers, browsers and games read it too, and what it said is not in the trace
+    severity = 1
+    evented = True
     categories = ["anti-vm"]
     authors = ["Optiv"]
     minimum = "1.2"
@@ -52,11 +54,14 @@ class AntiVMCPU(Signature):
         ]
 
     def on_call(self, call, process):
-        if process["process_name"].lower() in self.office_proc_list:
+        if self.is_installed_program(process, self.safe_proc_list):
             return False
         else:
-            match = self.check_read_key(
-                pattern=r".*\\HARDWARE\\DESCRIPTION\\System\\CentralProcessor\\[^\\]+\\ProcessorNameString$", regex=True
+            match = self.check_argument_call(
+                call,
+                pattern=r".*\\HARDWARE\\DESCRIPTION\\System\\CentralProcessor\\[^\\]+\\ProcessorNameString$",
+                category="registry",
+                regex=True,
             )
             if match:
                 self.add_match(process, "registry", match)
