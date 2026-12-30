@@ -13,6 +13,8 @@
 # You should have received a copy of the GNU General Public License
 # along with this program.  If not, see <http://www.gnu.org/licenses/>.
 
+from ipaddress import ip_address
+
 from lib.cuckoo.common.abstracts import Signature
 
 
@@ -24,41 +26,43 @@ class NetworkP2P(Signature):
     # Migrated by @CybercentreCanada
     authors = ["Kevin Ross", "@CybercentreCanada"]
     minimum = "1.2"
-    evented = True
 
     filter_analysistypes = set(["file"])
 
     def __init__(self, *args, **kwargs):
         Signature.__init__(self, *args, **kwargs)
         self.ignoreports = [
-            "5938",
-            "9001",
-            "9030",
-            "9050",
-            "9051",
-            "9150",
-            "9151",
+            5938,
+            9001,
+            9030,
+            9050,
+            9051,
+            9150,
+            9151,
         ]
 
-    def on_complete(self):
+    def is_public(self, address):
+        try:
+            address = ip_address(address)
+        except ValueError:
+            return False
+        return address.is_global and not address.is_multicast
+
+    def run(self):
         servers = set()
 
         for tcp in self.results.get("network", {}).get("tcp", []):
             if tcp["dport"] > 1023 and tcp["dport"] not in self.ignoreports:
-                if not tcp["dst"].startswith(
-                    ("0.", "127.", "169.254.", "10.", "220.", "224.", "239.", "240.", "172.16.", "192.168.", "255.255.255.255")
-                ):
+                if self.is_public(tcp["dst"]):
                     servers.add(tcp["dst"])
 
         for udp in self.results.get("network", {}).get("udp", []):
             if udp["dport"] > 1023 and udp["dport"] not in self.ignoreports:
-                if not udp["dst"].startswith(
-                    ("0.", "127.", "169.254.", "10.", "220.", "224.", "239.", "240.", "172.16.", "192.168.", "255.255.255.255")
-                ):
+                if self.is_public(udp["dst"]):
                     servers.add(udp["dst"])
 
         if len(servers) > 4:
-            for server in servers:
+            for server in sorted(servers):
                 self.data.append({"ip": server})
 
         if len(self.data) > 0:
