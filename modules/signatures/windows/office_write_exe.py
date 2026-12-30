@@ -33,7 +33,7 @@ class OfficeWriteEXE(Signature):
         if pname in self.office_proc_list:
             if call["api"] == "NtWriteFile":
                 buff = self.get_raw_argument(call, "Buffer")
-                if buff and len(buff) > 2 and buff[0:1] == "MZ" and "This program" in buff:
+                if buff and len(buff) > 2 and buff.startswith("MZ") and "This program" in buff:
                     self.data.append({"office_dl_write_exe": "%s_NtWriteFile_%s" % (pname, self.get_argument(call, "HandleName"))})
                     if self.pid:
                         self.mark_call()

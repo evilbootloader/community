@@ -51,9 +51,9 @@ class DocScriptEXEDrop(Signature):
     def on_call(self, call, process):
         pname = process["process_name"]
         if pname.lower() in self.pnames:
-            buf = self.get_argument(call, "Buffer")
-            handle = self.get_argument(call, "HandleName")
-            if buf.startswith("MZ") or handle.endswith((".exe", ".dll", ".sys", ".msi")):
+            buf = self.get_argument(call, "Buffer") or ""
+            handle = self.get_argument(call, "HandleName") or ""
+            if buf.startswith("MZ") or handle.lower().endswith((".exe", ".dll", ".sys", ".msi")):
                 self.ret = True
                 if handle not in self.dropped:
                     self.dropped.append(handle)
