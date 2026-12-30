@@ -15,6 +15,9 @@
 
 from lib.cuckoo.common.abstracts import Signature
 
+# Programs of Windows that ask at every start, whoever started them
+ASKS_ITSELF = ("bitsadmin.exe", "cmd.exe", "conhost.exe", "curl.exe", "ping.exe", "werfault.exe")
+
 
 class QueriesKeyboardLayout(Signature):
     name = "queries_keyboard_layout"
@@ -33,6 +36,8 @@ class QueriesKeyboardLayout(Signature):
         self.ret = False
 
     def on_call(self, call, process):
+        if self.is_installed_program(process, ASKS_ITSELF):
+            return
         self.mark_call()
         self.ret = True
 
@@ -51,9 +56,13 @@ class LanguageCheckReg(Signature):
 
     def run(self):
         ret = False
+        # Not Nls\CustomLocale and Nls\ExtendedLocale, which Windows reads for
+        # every program that asks for a date or a sort order
         indicators = [
-            r".*\\SYSTEM\\ControlSet001\\Control\\Nls\\CustomLocale\\.*",
-            r".*\\SYSTEM\\ControlSet001\\Control\\Nls\\ExtendedLocale\\.*",
+            r".*\\SYSTEM\\(CurrentControlSet|ControlSet001)\\Control\\Nls\\Language\\(Default|InstallLanguage)$",
+            r".*\\Control Panel\\International\\(Locale|LocaleName|sLanguage)$",
+            r".*\\Control Panel\\International\\Geo\\Nation$",
+            r".*\\Keyboard Layout\\Preload\\\d+$",
         ]
         for indicator in indicators:
             match = self.check_key(pattern=indicator, regex=True)
@@ -81,6 +90,8 @@ class QueriesLocaleAPI(Signature):
         self.ret = False
 
     def on_call(self, call, process):
+        if self.is_installed_program(process, ASKS_ITSELF):
+            return
         self.mark_call()
         self.ret = True
 
