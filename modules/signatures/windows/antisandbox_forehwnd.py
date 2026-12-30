@@ -31,21 +31,18 @@ class AntiSandboxForegroundWindow(Signature):
 
     def __init__(self, *args, **kwargs):
         Signature.__init__(self, *args, **kwargs)
-        self.get_foreground_window_count = 0
-        self.nt_delay_execution_count = 0
+        self.asleep = set()
+        self.looks = {}
 
-    def on_call(self, call, _):
-        if call["api"] == "GetForegroundWindow":
-            self.get_foreground_window_count += 1
+    def on_call(self, call, process):
+        # A thread that sleeps between its looks. A program with windows asks which one is in front as well, and other threads of it sleep
+        thread = (process["process_id"], process["first_seen"], call["thread_id"])
+        if call["api"] == "NtDelayExecution":
+            self.asleep.add(thread)
+        elif thread in self.asleep:
+            self.asleep.discard(thread)
+            self.looks[thread] = self.looks.get(thread, 0) + 1
             if self.pid:
                 self.mark_call()
-        elif call["api"] == "GetForegroundWindow":
-            self.nt_delay_execution_count += 1
-            if self.pid:
-                self.mark_call()
-
-    def on_complete(self):
-        # The check for NtDelayExecution may not be necessary, but then
-        # this signature has more potential of triggering a false positive.
-        if self.get_foreground_window_count > 100 and self.nt_delay_execution_count > 100:
-            return True
+            if self.looks[thread] > 100:
+                return True

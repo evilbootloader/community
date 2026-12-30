@@ -58,6 +58,8 @@ class MouseMovementDetect(Signature):
             if xpos and ypos:
                 x = int(xpos, 16)
                 y = int(ypos, 16)
+                # Equal calls with nothing between them are one call with a count
+                self.nomovement_count += call.get("repeated") or 0
 
                 if self.last_x == 0 and self.last_y == 0:
                     self.last_x = x

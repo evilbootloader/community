@@ -19,7 +19,9 @@ from lib.cuckoo.common.abstracts import Signature
 class AntiVMDirectoryObjects(Signature):
     name = "antivm_directory_objects"
     description = "Enumerates directory objects, possibly probing for Virtual Machine objects."
-    severity = 2
+    # 2 for the devices and drivers. The other names, the letters of the drives and of the serial ports among them, are what a terminal
+    # program or a setup lists too (QueryDosDevice)
+    severity = 1
     confidence = 80
     categories = ["anti-vm"]
     authors = ["KillerInstinct"]
@@ -34,33 +36,25 @@ class AntiVMDirectoryObjects(Signature):
 
     def __init__(self, *args, **kwargs):
         Signature.__init__(self, *args, **kwargs)
-        self.check_dirs = set()
         self.directories = set()
-        self.dirbuf = tuple()
-        self.lastapi = str()
+        # An open directory by its handle: its name, and how often it was asked for more entries
+        self.opened = {}
 
     def on_call(self, call, process):
+        handle = (process["process_id"], process["first_seen"], self.get_argument(call, "DirectoryHandle"))
         if call["api"] == "NtOpenDirectoryObject":
-            dirhandle = self.get_argument(call, "DirectoryHandle")
-            objectattr = self.get_argument(call, "ObjectAttributes")
-            self.dirbuf = (dirhandle, objectattr)
-        elif call["api"] == "NtQueryDirectoryObject":
-            dirhandle = self.get_argument(call, "DirectoryHandle")
-            if self.lastapi == "NtOpenDirectoryObject":
-                if self.dirbuf and dirhandle == self.dirbuf[0]:
-                    # Basic check for enumeration
-                    if call["repeated"] > 40:
-                        self.check_dirs.add(self.dirbuf[1])
-            if self.lastapi == "NtQueryDirectoryObject":
-                if self.dirbuf and dirhandle == self.dirbuf[0]:
-                    # Check for NO_MORE_ENTRIES return
-                    if call["return"] == "0x8000001a":
-                        if self.dirbuf[1] in self.check_dirs:
-                            self.directories.add(self.dirbuf[1])
-                            if self.pid:
-                                self.mark_call()
-
-        self.lastapi = call["api"]
+            if call["status"]:
+                self.opened[handle] = [self.get_argument(call, "ObjectAttributes"), 0]
+        elif handle in self.opened:
+            directory = self.opened[handle]
+            directory[1] += 1 + (call.get("repeated") or 0)
+            # Read to its end, in however few calls (STATUS_NO_MORE_ENTRIES), or a good way
+            if (call["return"] == "0x8000001a" or directory[1] > 40) and directory[0] and directory[0] not in self.directories:
+                self.directories.add(directory[0])
+                if directory[0].lower().rstrip("\\") in ("\\device", "\\driver"):
+                    self.severity = 2
+                if self.pid:
+                    self.mark_call()
 
     def on_complete(self):
         if self.directories:

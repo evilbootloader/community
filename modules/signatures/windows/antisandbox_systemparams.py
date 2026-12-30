@@ -67,27 +67,32 @@ class AntiSandboxSystemParametersInfo(Signature):
         action = (self.get_argument(call, "Action") or "").lower()
         if not action:
             return None
+        # Equal calls with nothing between them are one call with a count
+        looks = 1 + (call.get("repeated") or 0)
 
         if action in self.user_presence_actions:
-            self.user_presence_counts[action] = self.user_presence_counts.get(action, 0) + 1
-            if self.user_presence_counts[action] == self.poll_threshold:
+            before = self.user_presence_counts.get(action, 0)
+            self.user_presence_counts[action] = before + looks
+            if before < self.poll_threshold <= before + looks:
                 self.mark_call()
 
         elif action in self.environment_fingerprint_actions:
-            self.fingerprint_counts[action] = self.fingerprint_counts.get(action, 0) + 1
-            if self.fingerprint_counts[action] == self.poll_threshold:
+            before = self.fingerprint_counts.get(action, 0)
+            self.fingerprint_counts[action] = before + looks
+            if before < self.poll_threshold <= before + looks:
                 self.mark_call()
 
         elif action in self.input_simulation_actions:
-            self.input_sim_counts[action] = self.input_sim_counts.get(action, 0) + 1
-            if self.input_sim_counts[action] == self.poll_threshold:
+            before = self.input_sim_counts.get(action, 0)
+            self.input_sim_counts[action] = before + looks
+            if before < self.poll_threshold <= before + looks:
                 self.mark_call()
 
         elif action in self.manipulation_actions:
             if action not in self.manipulation_hits:
                 self.manipulation_hits[action] = 0
                 self.mark_call()
-            self.manipulation_hits[action] += 1
+            self.manipulation_hits[action] += looks
 
     def on_complete(self):
         ret = False
