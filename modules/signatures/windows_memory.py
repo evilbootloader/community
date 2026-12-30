@@ -5,6 +5,7 @@
 # Not a signature module (see drakvuf_utils.py): the loader imports
 # modules/signatures/<group>/*.py only.
 
+import weakref
 from bisect import bisect_left, bisect_right, insort
 
 OWN_PROCESS = (0xFFFFFFFFFFFFFFFF, 0xFFFFFFFF)
@@ -44,6 +45,21 @@ def argument(sig, call, *names):
     return None
 
 
+# Every way to a function's address: GetProcAddress uses the second since Windows 8
+RESOLVES = frozenset(("LdrGetProcedureAddress", "LdrGetProcedureAddressForCaller"))
+KERNELS = ("ntoskrnl.exe", "ntkrnlpa.exe", "ntkrnlmp.exe", "ntkrpamp.exe")
+
+
+def function_asked(sig, call):
+    """The name of the function whose address a call of RESOLVES gave."""
+    return sig.get_argument(call, "ProcedureName") or sig.get_argument(call, "FunctionName") or ""
+
+
+def loads_kernel(sig, call):
+    """Whether a LdrLoadDll loads the kernel's file, as only what looks for places in the kernel does."""
+    return call["api"] == "LdrLoadDll" and (sig.get_argument(call, "FileName") or "").lower().rpartition("\\")[2] in KERNELS
+
+
 def instance(process):
     """This process, and not another that had its PID."""
     seqid = process.get("seqid")
@@ -68,6 +84,21 @@ def target_of(sig, call, process, thread=False):
 def named(sig, target):
     """A target_of for a reader."""
     return f"handle {target[2]:#x}" if isinstance(target, tuple) else f"{sig.get_name_from_pid(target)}({target})"
+
+
+def process_at(sig, pid, call):
+    """The process of the report that had `pid` when the call was made, or None."""
+    now = float(call.get("timestamp") or 0)
+    had = [p for p in sig.results.get("behavior", {}).get("processes", []) if p["process_id"] == pid]
+    there = [p for p in had if (p.get("exited_ts") or now) >= now] or had
+    # In the order they started. One made by this very call starts after it
+    there = [p for p in there if (p.get("started_ts") or 0) <= now] or there[:1]
+    return there[-1] if there else None
+
+
+def writable_code(protection):
+    """Whether a protection is PAGE_EXECUTE_READWRITE, whatever modifies it."""
+    return (protection or 0) & 0xFF == 0x40
 
 
 def done(call):
@@ -224,6 +255,7 @@ class UnbackedMemory:
     """The memory of each process that no file is behind: what was allocated,
     and the views of a section made without a file. `follow` is given every
     call of CALLS, then `holds` says whether code at an address runs from it.
+    `of`: one for all signatures of a report, which are given the same calls.
 
     Not the memory a JIT compiler makes for the code of .NET and Java
     programs, which is the program's own as an .exe's is: by the module the
@@ -241,8 +273,17 @@ class UnbackedMemory:
     CALLS = MEMORY_ONLY | {"NtProtectVirtualMemory"}
     JITS = frozenset(("clr.dll", "clrjit.dll", "coreclr.dll", "mscorwks.dll", "jvm.dll"))
     MODULE = 0x4000000      # more than any of them, and than any of Windows' DLLs, takes
+    _of = weakref.WeakValueDictionary()     # by the report; the signatures hold it, and it goes with them
+
+    @classmethod
+    def of(cls, sig):
+        table = cls._of.get(id(sig.results))
+        if table is None:
+            table = cls._of[id(sig.results)] = cls()
+        return table
 
     def __init__(self):
+        self.call = None        # the last one it was given
         self.memory = {}        # instance, or (instance,) for what it made in others: (all of it, what may run)
         self.views = {}         # (instance, where a view begins): where it ends
         self.sections = set()   # (instance, handle) of those without a file
@@ -251,6 +292,9 @@ class UnbackedMemory:
     def follow(self, sig, call, process):
         """True for a call that says nothing but this."""
         api = call["api"]
+        if call is self.call:
+            return api in self.MEMORY_ONLY
+        self.call = call
         if api == "DllLoadNotification":
             self._loaded(sig, call, process)
         elif api in self.CALLS and done(call):
@@ -311,12 +355,13 @@ class UnbackedMemory:
         size = argument(sig, call, "RegionSize", "ViewSize", "dwSize") or 0
         target = target_of(sig, call, process)
         own = target in (None, process["process_id"])
-        if base is None:
+        if not base:        # none was given
             return
         start, end = base & ~0xFFF, (base + size + 0xFFF) & ~0xFFF
         places = [self.memory.setdefault(instance(process) if own else (instance(process),), (Ranges(), Ranges()))]
         if not own and isinstance(target, int):
-            places.append(self.memory.setdefault(self._instance_at(sig, target, call), (Ranges(), Ranges())))
+            there = process_at(sig, target, call)
+            places.append(self.memory.setdefault(instance(there) if there else ("pid", target), (Ranges(), Ranges())))
 
         if api in ("NtFreeVirtualMemory", "NtUnmapViewOfSection"):
             # What another process made here was here, though it took it away
@@ -351,20 +396,15 @@ class UnbackedMemory:
                 code.cut(start, end)
 
     def _by_jit(self, process, call, api):
-        """Whether a JIT compiler of the guest's own made the call. Of a view
-        whose maker the engine could not find, too, where there is one."""
+        # Win32's function returns to the compiler, and says it of what this one made; of a view nothing else does
+        return self.by_jit(process, call, unknown=api == "NtMapViewOfSection")
+
+    def by_jit(self, process, call, unknown=True):
+        """Whether a JIT compiler of the guest's own made the call. `unknown`:
+        what to say where there is one and the engine could not follow the call
+        to who made it."""
         if instance(process) not in self.modules:
             return False
         if self.module(process, number(call.get("caller")) or 0) in self.JITS:
             return True
-        return (api == "NtMapViewOfSection" and call.get("caller_known") is False
-                and not self.JITS.isdisjoint(self.modules[instance(process)][1].values()))
-
-    @staticmethod
-    def _instance_at(sig, pid, call):
-        """The process that had `pid` when the call was made."""
-        now = float(call.get("timestamp") or 0)
-        had = [p for p in sig.results.get("behavior", {}).get("processes", []) if p["process_id"] == pid]
-        there = [p for p in had if (p.get("exited_ts") or now) >= now] or had
-        there = [p for p in there if (p.get("started_ts") or 0) <= now] or there[:1]
-        return instance(there[-1]) if there else ("pid", pid)
+        return unknown and call.get("caller_known") is False and not self.JITS.isdisjoint(self.modules[instance(process)][1].values())

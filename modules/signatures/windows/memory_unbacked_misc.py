@@ -40,7 +40,7 @@ class UnbackedTokenManipulation(Signature):
     def __init__(self, *args, **kwargs):
         Signature.__init__(self, *args, **kwargs)
         self.ret = False
-        self.memory = UnbackedMemory()
+        self.memory = UnbackedMemory.of(self)
         self.token_theft_events = []
 
     def on_call(self, call, process):
@@ -95,7 +95,7 @@ class UnbackedRegistryModification(Signature):
     def __init__(self, *args, **kwargs):
         Signature.__init__(self, *args, **kwargs)
         self.ret = False
-        self.memory = UnbackedMemory()
+        self.memory = UnbackedMemory.of(self)
         self.malicious_registry_writes = []
 
     def on_call(self, call, process):
@@ -146,7 +146,7 @@ class UnbackedComInstantiation(Signature):
     def __init__(self, *args, **kwargs):
         Signature.__init__(self, *args, **kwargs)
         self.ret = False
-        self.memory = UnbackedMemory()
+        self.memory = UnbackedMemory.of(self)
         self.com_events = []
 
     def on_call(self, call, process):
@@ -198,7 +198,7 @@ class UnbackedCryptoOperations(Signature):
     def __init__(self, *args, **kwargs):
         Signature.__init__(self, *args, **kwargs)
         self.ret = False
-        self.memory = UnbackedMemory()
+        self.memory = UnbackedMemory.of(self)
         self.crypto_events = []
 
     def on_call(self, call, process):
@@ -250,7 +250,7 @@ class UnbackedServiceManipulation(Signature):
     def __init__(self, *args, **kwargs):
         Signature.__init__(self, *args, **kwargs)
         self.ret = False
-        self.memory = UnbackedMemory()
+        self.memory = UnbackedMemory.of(self)
         self.scm_events = []
 
     def on_call(self, call, process):
@@ -314,7 +314,7 @@ class UnbackedFileDropping(Signature):
     def __init__(self, *args, **kwargs):
         Signature.__init__(self, *args, **kwargs)
         self.ret = False
-        self.memory = UnbackedMemory()
+        self.memory = UnbackedMemory.of(self)
         self.file_drops = []
 
     def on_call(self, call, process):
@@ -366,7 +366,7 @@ class UnbackedDelayExecution(Signature):
     def __init__(self, *args, **kwargs):
         Signature.__init__(self, *args, **kwargs)
         self.ret = False
-        self.memory = UnbackedMemory()
+        self.memory = UnbackedMemory.of(self)
         self.delay_events = set()
 
     def on_call(self, call, process):
@@ -421,7 +421,7 @@ class UnbackedWmiExecution(Signature):
     def __init__(self, *args, **kwargs):
         Signature.__init__(self, *args, **kwargs)
         self.ret = False
-        self.memory = UnbackedMemory()
+        self.memory = UnbackedMemory.of(self)
         self.wmi_executions = []
 
     def on_call(self, call, process):
@@ -481,7 +481,7 @@ class UnbackedProcessEnumeration(Signature):
     def __init__(self, *args, **kwargs):
         Signature.__init__(self, *args, **kwargs)
         self.ret = False
-        self.memory = UnbackedMemory()
+        self.memory = UnbackedMemory.of(self)
         self.enum_events = []
         self.dotnet_pids = set()
 

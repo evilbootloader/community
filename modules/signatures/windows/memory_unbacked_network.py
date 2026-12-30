@@ -64,7 +64,7 @@ class UnbackedMemoryNetworkConnection(Signature):
     def __init__(self, *args, **kwargs):
         Signature.__init__(self, *args, **kwargs)
         self.ret = False
-        self.memory = UnbackedMemory()
+        self.memory = UnbackedMemory.of(self)
         self.unbacked_network_conns = []
 
     def on_call(self, call, process):
@@ -120,7 +120,7 @@ class UnbackedDnsResolution(Signature):
     def __init__(self, *args, **kwargs):
         Signature.__init__(self, *args, **kwargs)
         self.ret = False
-        self.memory = UnbackedMemory()
+        self.memory = UnbackedMemory.of(self)
         self.dns_events = []
 
     def on_call(self, call, process):
@@ -177,7 +177,7 @@ class UnbackedBindShell(Signature):
     def __init__(self, *args, **kwargs):
         Signature.__init__(self, *args, **kwargs)
         self.ret = False
-        self.memory = UnbackedMemory()
+        self.memory = UnbackedMemory.of(self)
         self.bind_events = []
 
     def on_call(self, call, process):
@@ -228,7 +228,7 @@ class UnbackedNamedPipeCreation(Signature):
     def __init__(self, *args, **kwargs):
         Signature.__init__(self, *args, **kwargs)
         self.ret = False
-        self.memory = UnbackedMemory()
+        self.memory = UnbackedMemory.of(self)
         self.p2p_pipes = []
 
     def on_call(self, call, process):
@@ -278,7 +278,7 @@ class UnbackedUserAgentRetrieval(Signature):
     def __init__(self, *args, **kwargs):
         Signature.__init__(self, *args, **kwargs)
         self.ret = False
-        self.memory = UnbackedMemory()
+        self.memory = UnbackedMemory.of(self)
         self.ua_events = []
 
     def on_call(self, call, process):

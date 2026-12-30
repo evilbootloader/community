@@ -39,7 +39,7 @@ class UnbackedLibraryLoad(Signature):
     def __init__(self, *args, **kwargs):
         Signature.__init__(self, *args, **kwargs)
         self.ret = False
-        self.memory = UnbackedMemory()
+        self.memory = UnbackedMemory.of(self)
         self.suspicious_loads = []
 
     def on_call(self, call, process):
@@ -87,7 +87,7 @@ class UnbackedVehRegistration(Signature):
     def __init__(self, *args, **kwargs):
         Signature.__init__(self, *args, **kwargs)
         self.ret = False
-        self.memory = UnbackedMemory()
+        self.memory = UnbackedMemory.of(self)
         self.malicious_vehs = []
 
     def on_call(self, call, process):
@@ -136,7 +136,7 @@ class UnbackedProcessCreation(Signature):
     def __init__(self, *args, **kwargs):
         Signature.__init__(self, *args, **kwargs)
         self.ret = False
-        self.memory = UnbackedMemory()
+        self.memory = UnbackedMemory.of(self)
         self.unbacked_processes = []
 
     def on_call(self, call, process):
@@ -187,7 +187,7 @@ class UnbackedMemoryApcExecution(Signature):
     def __init__(self, *args, **kwargs):
         Signature.__init__(self, *args, **kwargs)
         self.ret = False
-        self.memory = UnbackedMemory()
+        self.memory = UnbackedMemory.of(self)
         self.unbacked_apcs = []
 
     def on_call(self, call, process):
@@ -239,7 +239,7 @@ class ThreadUnbackedMemory(Signature):
     def __init__(self, *args, **kwargs):
         Signature.__init__(self, *args, **kwargs)
         self.ret = False
-        self.memory = UnbackedMemory()
+        self.memory = UnbackedMemory.of(self)
         self.suspicious_threads = []
 
     def on_call(self, call, process):
@@ -296,7 +296,7 @@ class UnbackedApiResolution(Signature):
     def __init__(self, *args, **kwargs):
         Signature.__init__(self, *args, **kwargs)
         self.ret = False
-        self.memory = UnbackedMemory()
+        self.memory = UnbackedMemory.of(self)
         self.resolved_apis = set()
 
     def on_call(self, call, process):
@@ -350,7 +350,7 @@ class UnbackedMemoryProtectionAlteration(Signature):
     def __init__(self, *args, **kwargs):
         Signature.__init__(self, *args, **kwargs)
         self.ret = False
-        self.memory = UnbackedMemory()
+        self.memory = UnbackedMemory.of(self)
         self.protection_events = []
 
     def on_call(self, call, process):
@@ -411,7 +411,7 @@ class UnbackedMutexCreation(Signature):
     def __init__(self, *args, **kwargs):
         Signature.__init__(self, *args, **kwargs)
         self.ret = False
-        self.memory = UnbackedMemory()
+        self.memory = UnbackedMemory.of(self)
         self.mutex_events = set()
 
     def on_call(self, call, process):
@@ -486,7 +486,7 @@ class UnbackedDotNetExecution(Signature):
     def __init__(self, *args, **kwargs):
         Signature.__init__(self, *args, **kwargs)
         self.ret = False
-        self.memory = UnbackedMemory()
+        self.memory = UnbackedMemory.of(self)
         self.dotnet_events = set()
 
     def on_call(self, call, process):

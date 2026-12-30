@@ -38,7 +38,7 @@ class UnbackedExceptionFilter(Signature):
     def __init__(self, *args, **kwargs):
         Signature.__init__(self, *args, **kwargs)
         self.ret = False
-        self.memory = UnbackedMemory()
+        self.memory = UnbackedMemory.of(self)
         self.exception_events = set()
 
     def on_call(self, call, process):
@@ -88,7 +88,7 @@ class UnbackedProcessMitigationAlteration(Signature):
     def __init__(self, *args, **kwargs):
         Signature.__init__(self, *args, **kwargs)
         self.ret = False
-        self.memory = UnbackedMemory()
+        self.memory = UnbackedMemory.of(self)
         self.mitigation_events = set()
 
     def on_call(self, call, process):
@@ -150,7 +150,7 @@ class UnbackedScheduledTaskCreation(Signature):
     def __init__(self, *args, **kwargs):
         Signature.__init__(self, *args, **kwargs)
         self.ret = False
-        self.memory = UnbackedMemory()
+        self.memory = UnbackedMemory.of(self)
         self.task_events = set()
 
     def on_call(self, call, process):
@@ -233,7 +233,7 @@ class UnbackedPrivilegeEscalation(Signature):
     def __init__(self, *args, **kwargs):
         Signature.__init__(self, *args, **kwargs)
         self.ret = False
-        self.memory = UnbackedMemory()
+        self.memory = UnbackedMemory.of(self)
         self.priv_events = set()
 
     def on_call(self, call, process):
@@ -314,7 +314,7 @@ class UnbackedNtdllUnhooking(Signature):
     def __init__(self, *args, **kwargs):
         Signature.__init__(self, *args, **kwargs)
         self.ret = False
-        self.memory = UnbackedMemory()
+        self.memory = UnbackedMemory.of(self)
         self._pid_phases = {}
         self.unhook_events = set()
 
@@ -407,7 +407,7 @@ class UnbackedHardwareBreakpointSet(Signature):
     def __init__(self, *args, **kwargs):
         Signature.__init__(self, *args, **kwargs)
         self.ret = False
-        self.memory = UnbackedMemory()
+        self.memory = UnbackedMemory.of(self)
         self.hwbp_events = set()
 
     def on_call(self, call, process):
@@ -488,7 +488,7 @@ class UnbackedEtwPatching(Signature):
     def __init__(self, *args, **kwargs):
         Signature.__init__(self, *args, **kwargs)
         self.ret = False
-        self.memory = UnbackedMemory()
+        self.memory = UnbackedMemory.of(self)
         self.functions = {}     # process: {where it is: a function of ETW}
         self.etw_events = set()
 
@@ -566,7 +566,7 @@ class UnbackedAmsiPatching(Signature):
     def __init__(self, *args, **kwargs):
         Signature.__init__(self, *args, **kwargs)
         self.ret = False
-        self.memory = UnbackedMemory()
+        self.memory = UnbackedMemory.of(self)
         self.amsi_events = set()
 
     def on_call(self, call, process):
@@ -649,7 +649,7 @@ class UnbackedDebugObjectQuery(Signature):
     def __init__(self, *args, **kwargs):
         Signature.__init__(self, *args, **kwargs)
         self.ret = False
-        self.memory = UnbackedMemory()
+        self.memory = UnbackedMemory.of(self)
         self.debug_events = set()
 
     def on_call(self, call, process):
