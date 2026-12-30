@@ -34,52 +34,57 @@ class LsassCredentialDumping(Signature):
         "cyberwardog.blogspot.co.uk/2017/04/chronicles-of-threat-hunter-hunting-for.html",
     ]
 
-    filter_apinames = set(["NtOpenProcess", "Process32NextW", "ReadProcessMemory"])
+    # The kernel's side of a call: a sample that makes the system calls by itself has no other
+    kernel_calls = True
+    filter_apinames = set(["NtOpenProcess", "NtReadVirtualMemory"])
+
+    # PROCESS_VM_READ, and the rights that hold it: MAXIMUM_ALLOWED, GENERIC_ALL, GENERIC_READ
+    reads = 0x92000010
+    # What a list of the running programs and their modules asks for (Task Manager, tasklist, Get-Process), which then reads a name at a time
+    listing = (0x410, 0x1410)
+    large_read = 0x1000
 
     def __init__(self, *args, **kwargs):
         Signature.__init__(self, *args, **kwargs)
-        self.lsasspid = []
-        self.lsasshandle = []
-        self.readaccessprocs = []
-        self.creddumpprocs = []
-        self.ret = False
+        self.lsasspids = set()
+        self.lsasshandles = set()
+        self.readaccessprocs = set()
+        self.creddumpprocs = set()
+
+    def number(self, call, name):
+        return int(self.get_argument(call, name) or "0", 0)
 
     def on_call(self, call, process):
-        if call["api"] == "Process32NextW":
-            if self.get_argument(call, "ProcessName") == "lsass.exe":
-                self.lsasspid.append(self.get_argument(call, "ProcessId"))
+        pid = process["process_id"]
+        pname = process["process_name"].lower()
+        if call["syscall"] == "NtOpenProcess":
+            opened = (self.get_argument(call, "ClientName") or "").lower()
+            access = self.number(call, "DesiredAccess")
+            handle = (pid, self.get_argument(call, "ProcessHandle"))
+            if not opened.endswith("\\windows\\system32\\lsass.exe") or self.number(call, "ClientID") == pid:
+                if opened:
+                    self.lsasshandles.discard(handle)
+                return None
+            self.lsasspids.add(self.number(call, "ClientID"))
+            self.lsasshandles.add(handle)
+            if access & self.reads and access not in self.listing and pid not in self.readaccessprocs:
+                self.readaccessprocs.add(pid)
+                self.data.append({"lsass read access": "The process %s requested read access to the lsass.exe process" % (pname)})
+                self.mark_call()
 
-        if call["api"] == "NtOpenProcess":
-            if self.get_argument(call, "ProcessIdentifier") in self.lsasspid and self.get_argument(call, "DesiredAccess") in [
-                "0x00001010",
-                "0x00001038",
-            ]:
-                pname = process["process_name"].lower()
-                if pname not in self.readaccessprocs:
-                    self.data.append(
-                        {"lsass read access": "The process %s requested read access to the lsass.exe process" % (pname)}
-                    )
-                    self.lsasshandle.append(self.get_argument(call, "ProcessHandle"))
-                    self.readaccessprocs.append(pname)
-                    if self.pid:
-                        self.mark_call()
-                    self.ret = True
-
-        if call["api"] == "ReadProcessMemory":
-            if self.get_argument(call, "ProcessHandle") in self.lsasshandle:
-                pname = process["process_name"].lower()
-                if pname not in self.creddumpprocs:
-                    self.description = "Locates and dumps memory from the lsass.exe process indicative of credential dumping"
-                    self.data.append(
-                        {"lsass credential dumping": "The process %s is reading memory from the lsass.exe process" % (pname)}
-                    )
-                    self.creddumpprocs.append(pname)
-                    if self.pid:
-                        self.mark_call()
-                    self.ret = True
+        elif self.number(call, "BufferSize") >= self.large_read:
+            # Whose the handle is; not said for one that a system call of the sample's own has opened
+            owner = self.number(call, "ProcessId")
+            if owner in self.lsasspids or not owner and (pid, self.get_argument(call, "ProcessHandle")) in self.lsasshandles:
+                if pid in self.creddumpprocs:
+                    return None
+                self.creddumpprocs.add(pid)
+                self.description = "Locates and dumps memory from the lsass.exe process indicative of credential dumping"
+                self.data.append({"lsass credential dumping": "The process %s is reading memory from the lsass.exe process" % (pname)})
+                self.mark_call()
 
     def on_complete(self):
-        return self.ret
+        return bool(self.readaccessprocs or self.creddumpprocs)
 
 
 class RegistryCredentialDumping(Signature):
