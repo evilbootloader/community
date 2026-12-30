@@ -76,9 +76,10 @@ class NetworkDocumentHTTP(Signature):
                 else:
                     addit = {"http_request": "%s_InternetCrackUrlA_%s" % (pname, buff)}
             if call["api"] == "WSASend":
-                buff = self.get_argument(call, "Buffer").lower()
+                # A sample can send as much as it likes
+                buff = (self.get_argument(call, "Buffer") or "")[:512].lower()
                 addit = {"http_request": "%s_WSASend_%s" % (pname, buff)}
-            if addit and addit not in self.data:
+            if addit and len(self.data) < 200 and addit not in self.data:
                 self.data.append(addit)
                 if self.pid:
                     self.mark_call()

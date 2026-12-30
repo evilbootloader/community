@@ -17,11 +17,31 @@ from lib.cuckoo.common.abstracts import Signature
 
 from modules.signatures.utils import re
 
+HOST_HEADER = re.compile(r"^host:[ \t]*([^\s:]+)", re.I | re.M)
+HOST_OF_URL = re.compile(r"https://(?:[^/?#@]*@)?([^/?#:]+)", re.I)
+# A buffer has 4096 characters and a sample can make as many calls as it likes
+MAX_KEPT, MAX_TEXT = 200, 512
+
+
+def asks_for(host, domains):
+    """Whether `host`, a match of one of the two above, is one of `domains` or below it: t.co is not t.company.example."""
+    name = "." + host.group(1).lower().rstrip(".") if host else ""
+    return any(name.endswith("." + domain.lstrip(".")) for domain in domains)
+
+
+def keep(signature, kind, text):
+    """The call and the beginning of its text as evidence."""
+    if len(signature.data) < MAX_KEPT:
+        signature.data.append({kind: text[:MAX_TEXT]})
+    if signature.pid:
+        signature.mark_call()
+
 
 class NetworkCnCHTTPSGeneric(Signature):
     name = "network_cnc_https_generic"
     description = "Establishes an encrypted HTTPS connection"
-    severity = 2
+    # So does every program that opens a page or looks for an update
+    severity = 1
     categories = ["network", "encryption"]
     authors = ["ditekshen"]
     minimum = "1.3"
@@ -43,13 +63,11 @@ class NetworkCnCHTTPSGeneric(Signature):
 
     def on_call(self, call, process):
         buff = self.get_argument(call, "Buffer")
-        if buff:
+        if buff and not self.is_installed_program(process, (process["process_name"].lower(),)):
             for verb in self.httpverbs:
                 if buff.startswith(verb):
+                    keep(self, "http_request", buff)
                     return True
-                    self.data.append({"http_request": buff})
-                    if self.pid:
-                        self.mark_call()
 
 
 class NetworkCnCHTTPSSocialMedia(Signature):
@@ -87,20 +105,15 @@ class NetworkCnCHTTPSSocialMedia(Signature):
     def on_call(self, call, process):
         buff = self.get_argument(call, "Buffer")
         if buff:
-            for domain in self.domains:
-                host_header = "Host: " + domain
-                if host_header in buff:
-                    self.data.append({"http_request": buff})
-                    if self.pid:
-                        self.mark_call()
+            if asks_for(HOST_HEADER.search(buff), self.domains):
+                keep(self, "http_request", buff)
 
         elif call["api"] in ("InternetOpenUrlA", "InternetOpenUrlW"):
-            url = self.get_argument(call, "URL")
-            for domain in self.domains:
-                if url.startswith("https://" + domain):
-                    self.urls.append(url)
-                    if self.pid:
-                        self.mark_call()
+            url = self.get_argument(call, "URL") or ""
+            if asks_for(HOST_OF_URL.match(url), self.domains) and len(self.urls) < MAX_KEPT:
+                self.urls.append(url[:MAX_TEXT])
+                if self.pid:
+                    self.mark_call()
 
     def on_complete(self):
         for url in list(set(self.urls)):
@@ -150,20 +163,15 @@ class NetworkCnCHTTPSPasteSite(Signature):
     def on_call(self, call, process):
         buff = self.get_argument(call, "Buffer")
         if buff:
-            for domain in self.domains:
-                host_header = "Host: " + domain
-                if host_header in buff:
-                    self.data.append({"http_request": buff})
-                    if self.pid:
-                        self.mark_call()
+            if asks_for(HOST_HEADER.search(buff), self.domains):
+                keep(self, "http_request", buff)
 
         elif call["api"] in ("InternetOpenUrlA", "InternetOpenUrlW"):
-            url = self.get_argument(call, "URL")
-            for domain in self.domains:
-                if url.startswith("https://" + domain):
-                    self.urls.append(url)
-                    if self.pid:
-                        self.mark_call()
+            url = self.get_argument(call, "URL") or ""
+            if asks_for(HOST_OF_URL.match(url), self.domains) and len(self.urls) < MAX_KEPT:
+                self.urls.append(url[:MAX_TEXT])
+                if self.pid:
+                    self.mark_call()
 
     def on_complete(self):
         for url in list(set(self.urls)):
@@ -402,20 +410,15 @@ class NetworkCnCHTTPSURLShortenerSite(Signature):
     def on_call(self, call, process):
         buff = self.get_argument(call, "Buffer")
         if buff:
-            for domain in self.domains:
-                host_header = "Host: " + domain
-                if host_header in buff:
-                    self.data.append({"http_request": buff})
-                    if self.pid:
-                        self.mark_call()
+            if asks_for(HOST_HEADER.search(buff), self.domains):
+                keep(self, "http_request", buff)
 
         elif call["api"] in ("InternetOpenUrlA", "InternetOpenUrlW"):
-            url = self.get_argument(call, "URL")
-            for domain in self.domains:
-                if url.startswith("https://" + domain):
-                    self.urls.append(url)
-                    if self.pid:
-                        self.mark_call()
+            url = self.get_argument(call, "URL") or ""
+            if asks_for(HOST_OF_URL.match(url), self.domains) and len(self.urls) < MAX_KEPT:
+                self.urls.append(url[:MAX_TEXT])
+                if self.pid:
+                    self.mark_call()
 
     def on_complete(self):
         for url in list(set(self.urls)):
@@ -466,20 +469,15 @@ class NetworkCnCHTTPSTempStorageSite(Signature):
     def on_call(self, call, process):
         buff = self.get_argument(call, "Buffer")
         if buff:
-            for domain in self.domains:
-                host_header = "Host: " + domain
-                if host_header in buff:
-                    self.data.append({"http_request": buff})
-                    if self.pid:
-                        self.mark_call()
+            if asks_for(HOST_HEADER.search(buff), self.domains):
+                keep(self, "http_request", buff)
 
         elif call["api"] in ("InternetOpenUrlA", "InternetOpenUrlW"):
-            url = self.get_argument(call, "URL")
-            for domain in self.domains:
-                if url.startswith("https://" + domain):
-                    self.urls.append(url)
-                    if self.pid:
-                        self.mark_call()
+            url = self.get_argument(call, "URL") or ""
+            if asks_for(HOST_OF_URL.match(url), self.domains) and len(self.urls) < MAX_KEPT:
+                self.urls.append(url[:MAX_TEXT])
+                if self.pid:
+                    self.mark_call()
 
     def on_complete(self):
         for url in list(set(self.urls)):
@@ -533,10 +531,8 @@ class NetworkCnCHTTPSUserAgent(Signature):
         if buff:
             for ua in self.useragents:
                 if ua in buff:
+                    keep(self, "http_request", buff)
                     return True
-                    self.data.append({"http_request": buff})
-                    if self.pid:
-                        self.mark_call()
 
 
 class NetworkCnCHTTPSTempURLDNS(Signature):
@@ -562,19 +558,15 @@ class NetworkCnCHTTPSTempURLDNS(Signature):
     def on_call(self, call, process):
         buff = self.get_argument(call, "Buffer")
         if buff:
-            for domain in self.domains:
-                if domain in buff:
-                    self.data.append({"http_request": buff})
-                    if self.pid:
-                        self.mark_call()
+            if asks_for(HOST_HEADER.search(buff), self.domains):
+                keep(self, "http_request", buff)
 
         elif call["api"] in ("InternetOpenUrlA", "InternetOpenUrlW"):
-            url = self.get_argument(call, "URL")
-            for domain in self.domains:
-                if re.match("https://.*\\" + domain + ".*", url):
-                    self.urls.append(url)
-                    if self.pid:
-                        self.mark_call()
+            url = self.get_argument(call, "URL") or ""
+            if asks_for(HOST_OF_URL.match(url), self.domains) and len(self.urls) < MAX_KEPT:
+                self.urls.append(url[:MAX_TEXT])
+                if self.pid:
+                    self.mark_call()
 
     def on_complete(self):
         for url in list(set(self.urls)):
@@ -608,19 +600,15 @@ class NetworkCnCHTTPSInteractsh(Signature):
     def on_call(self, call, process):
         buff = self.get_argument(call, "Buffer")
         if buff:
-            for domain in self.domains:
-                if domain in buff:
-                    self.data.append({"http_request": buff})
-                    if self.pid:
-                        self.mark_call()
+            if asks_for(HOST_HEADER.search(buff), self.domains):
+                keep(self, "http_request", buff)
 
         elif call["api"] in ("InternetOpenUrlA", "InternetOpenUrlW"):
-            url = self.get_argument(call, "URL")
-            for domain in self.domains:
-                if re.match("https://.*\\" + domain + ".*", url):
-                    self.urls.append(url)
-                    if self.pid:
-                        self.mark_call()
+            url = self.get_argument(call, "URL") or ""
+            if asks_for(HOST_OF_URL.match(url), self.domains) and len(self.urls) < MAX_KEPT:
+                self.urls.append(url[:MAX_TEXT])
+                if self.pid:
+                    self.mark_call()
 
     def on_complete(self):
         for url in list(set(self.urls)):
@@ -647,9 +635,9 @@ class NetworkCnCHTTPSPayload(Signature):
     def on_call(self, call, process):
         buff = self.get_argument(call, "Buffer")
         if buff and "MZ" in buff and "This program cannot be run in" in buff:
-            return True
             if self.pid:
                 self.mark_call()
+            return True
 
 
 class NetworkCnCHTTPSFreeWebHosting(Signature):
@@ -678,19 +666,15 @@ class NetworkCnCHTTPSFreeWebHosting(Signature):
     def on_call(self, call, process):
         buff = self.get_argument(call, "Buffer")
         if buff:
-            for domain in self.domains:
-                if domain in buff:
-                    self.data.append({"http_request": buff})
-                    if self.pid:
-                        self.mark_call()
+            if asks_for(HOST_HEADER.search(buff), self.domains):
+                keep(self, "http_request", buff)
 
         elif call["api"] in ("InternetOpenUrlA", "InternetOpenUrlW"):
-            url = self.get_argument(call, "URL")
-            for domain in self.domains:
-                if re.match("https://.*\\" + domain + ".*", url):
-                    self.urls.append(url)
-                    if self.pid:
-                        self.mark_call()
+            url = self.get_argument(call, "URL") or ""
+            if asks_for(HOST_OF_URL.match(url), self.domains) and len(self.urls) < MAX_KEPT:
+                self.urls.append(url[:MAX_TEXT])
+                if self.pid:
+                    self.mark_call()
 
     def on_complete(self):
         for url in list(set(self.urls)):
@@ -724,14 +708,13 @@ class NetworkCnCHTTPSTelegram(Signature):
         if buff and "api.telegram.org" in buff:
             if "Snake" in buff and "Keylogger" in buff:
                 self.found_snake = True
-                self.data.append({"http_request": buff})
-                if self.pid:
-                    self.mark_call()
-            elif "Matiex" and "Keylogger" in buff:
+                keep(self, "http_request", buff)
+            elif "Matiex" in buff and "Keylogger" in buff:
                 self.found_matiex = True
-                self.data.append({"http_request": buff})
-                if self.pid:
-                    self.mark_call()
+                keep(self, "http_request", buff)
+
+    def on_complete(self):
+        return self.found_snake or self.found_matiex
 
 
 class NetworkCnCSMTPSGeneric(Signature):
@@ -764,16 +747,12 @@ class NetworkCnCSMTPSGeneric(Signature):
         if buff:
             for header in self.smtpheaders:
                 if buff.startswith(header):
+                    keep(self, "smtp_header", buff)
                     return True
-                    self.data.append({"smtp_header": buff})
-                    if self.pid:
-                        self.mark_call()
 
             if "From: " in buff or "To: " in buff or "Subject: " in buff:
+                keep(self, "smtp_header", buff)
                 return True
-                self.data.append({"smtp_header": buff})
-                if self.pid:
-                    self.mark_call()
 
 
 class NetworkCnCSMTPSExfil(Signature):
@@ -812,91 +791,94 @@ class NetworkCnCSMTPSExfil(Signature):
         buff = self.get_argument(call, "Buffer")
         if buff:
             if "From: " in buff or "To: " in buff:
-                self.data.append({"smtp_header": buff})
-                if self.pid:
-                    self.mark_call()
-            if "Subject: " in buff:
+                keep(self, "smtp_header", buff)
+            line = re.search(r"^Subject: .*", buff, re.M)
+            if line:
+                subject = line.group(0)
                 if (
-                    "SGF3a0V5ZSBLZXlsb" in buff
-                    or "SGF3a0V5ZSBSZ" in buff
-                    or "HawkEye Keylogger" in buff
-                    or "HawkEye Reborn" in buff
+                    "SGF3a0V5ZSBLZXlsb" in subject
+                    or "SGF3a0V5ZSBSZ" in subject
+                    or "HawkEye Keylogger" in subject
+                    or "HawkEye Reborn" in subject
                 ):
                     self.found_hawkeye = True
                     if self.pid:
                         self.mark_call()
-                if " Recovered " in buff:
+                if re.search(r" Recovered (?:Accounts|Cookies|Passwords|Contacts)", subject):
                     self.found_agentteslat1 = True
                     if self.pid:
                         self.mark_call()
-                if "PSWD |" in buff or "Logs |" in buff or "Screenshot |" in buff:
+                if "PSWD |" in subject or "Logs |" in subject or "Screenshot |" in subject:
                     self.found_phoenix = True
                     if self.pid:
                         self.mark_call()
-                if "Orion Logger" in buff or "Orion" in buff:
+                if "Orion Logger" in subject:
                     self.found_orion = True
                     if self.pid:
                         self.mark_call()
                 if (
-                    "Subject: P_" in buff
-                    or "Subject: S_" in buff
-                    or "Subject: C_" in buff
-                    or "Subject: PW_" in buff
-                    or "Subject: CO_" in buff
-                    or "Subject: SC_" in buff
-                    or "Subject: KL_" in buff
+                    "Subject: P_" in subject
+                    or "Subject: S_" in subject
+                    or "Subject: C_" in subject
+                    or "Subject: PW_" in subject
+                    or "Subject: CO_" in subject
+                    or "Subject: SC_" in subject
+                    or "Subject: KL_" in subject
                 ):
                     self.found_agentteslat2 = True
                     if self.pid:
                         self.mark_call()
-                if "AspireLogger" in buff or "Aspire" in buff:
+                if "AspireLogger" in subject:
                     self.found_aspire = True
                     if self.pid:
                         self.mark_call()
                 if (
-                    "U3RlYWxlciBMb2dz" in buff
-                    or "Execution Alert!" in buff
-                    or "Password Monitoring" in buff
-                    or "KeyStroke Monitoring" in buff
-                    or "Screen Monitoring" in buff
-                    or "WebCam Monitoring" in buff
-                    or "Clipboard Monitoring" in buff
+                    "U3RlYWxlciBMb2dz" in subject
+                    or "Execution Alert!" in subject
+                    or "Password Monitoring" in subject
+                    or "KeyStroke Monitoring" in subject
+                    or "Screen Monitoring" in subject
+                    or "WebCam Monitoring" in subject
+                    or "Clipboard Monitoring" in subject
                 ):
                     self.found_m00nd3v = True
                     if self.pid:
                         self.mark_call()
-                if "MassLogger |" in buff:
+                if "MassLogger |" in subject:
                     self.found_masslogger = True
                     if self.pid:
                         self.mark_call()
-                if ": PASSWORDS" in buff:
+                if ": PASSWORDS" in subject:
                     self.found_firebirdrat = True
                     if self.pid:
                         self.mark_call()
-                if "Snake Keylogger" in buff or "| Snake" in buff:
+                if "Snake Keylogger" in subject or "| Snake" in subject:
                     self.found_snake = True
                     if self.pid:
                         self.mark_call()
-                if "Passwords:::" in buff or "PW::" in buff or "FILES::" in buff or "SC::" in buff:
+                if "Passwords:::" in subject or "PW::" in subject or "FILES::" in subject or "SC::" in subject:
                     self.found_a310logger = True
                     if self.pid:
                         self.mark_call()
-                if "Matiex Keylogger" in buff:
+                if "Matiex Keylogger" in subject:
                     self.found_matiex = True
                     if self.pid:
                         self.mark_call()
-                if "Neptune" in buff:
+                if "Neptune" in subject and "ogger" in subject:
                     self.found_neptune = True
                     if self.pid:
                         self.mark_call()
-                if " Recovered From: " in buff:
+                if " Recovered From: " in subject:
                     self.found_kraken = True
                     if self.pid:
                         self.mark_call()
                 if "Screen Capture" in buff or "Keylog" in buff:
-                    return True
                     if self.pid:
                         self.mark_call()
+                    return True
+
+    def on_complete(self):
+        return any(found for name, found in vars(self).items() if name.startswith("found_"))
 
 
 class NetworkCnCHTTPSArchive(Signature):
@@ -925,20 +907,15 @@ class NetworkCnCHTTPSArchive(Signature):
     def on_call(self, call, process):
         buff = self.get_argument(call, "Buffer")
         if buff:
-            for domain in self.domains:
-                host_header = "Host: " + domain
-                if host_header in buff:
-                    self.data.append({"http_request": buff})
-                    if self.pid:
-                        self.mark_call()
+            if asks_for(HOST_HEADER.search(buff), self.domains):
+                keep(self, "http_request", buff)
 
         elif call["api"] in ("InternetOpenUrlA", "InternetOpenUrlW"):
-            url = self.get_argument(call, "URL")
-            for domain in self.domains:
-                if url.startswith("https://" + domain):
-                    self.urls.append(url)
-                    if self.pid:
-                        self.mark_call()
+            url = self.get_argument(call, "URL") or ""
+            if asks_for(HOST_OF_URL.match(url), self.domains) and len(self.urls) < MAX_KEPT:
+                self.urls.append(url[:MAX_TEXT])
+                if self.pid:
+                    self.mark_call()
 
     def on_complete(self):
         for url in list(set(self.urls)):
@@ -973,20 +950,15 @@ class NetworkCnCHTTPSOpenSource(Signature):
     def on_call(self, call, process):
         buff = self.get_argument(call, "Buffer")
         if buff:
-            for domain in self.domains:
-                host_header = "Host: " + domain
-                if host_header in buff:
-                    self.data.append({"http_request": buff})
-                    if self.pid:
-                        self.mark_call()
+            if asks_for(HOST_HEADER.search(buff), self.domains):
+                keep(self, "http_request", buff)
 
         elif call["api"] in ("InternetOpenUrlA", "InternetOpenUrlW"):
-            url = self.get_argument(call, "URL")
-            for domain in self.domains:
-                if url.startswith("https://" + domain):
-                    self.urls.append(url)
-                    if self.pid:
-                        self.mark_call()
+            url = self.get_argument(call, "URL") or ""
+            if asks_for(HOST_OF_URL.match(url), self.domains) and len(self.urls) < MAX_KEPT:
+                self.urls.append(url[:MAX_TEXT])
+                if self.pid:
+                    self.mark_call()
 
     def on_complete(self):
         for url in list(set(self.urls)):
@@ -1023,20 +995,15 @@ class NetworkCnCHTTPSServiceInterface(Signature):
     def on_call(self, call, process):
         buff = self.get_argument(call, "Buffer")
         if buff:
-            for domain in self.domains:
-                host_header = "Host: " + domain
-                if host_header in buff:
-                    self.data.append({"http_request": buff})
-                    if self.pid:
-                        self.mark_call()
+            if asks_for(HOST_HEADER.search(buff), self.domains):
+                keep(self, "http_request", buff)
 
         elif call["api"] in ("InternetOpenUrlA", "InternetOpenUrlW"):
-            url = self.get_argument(call, "URL")
-            for domain in self.domains:
-                if url.startswith("https://" + domain):
-                    self.urls.append(url)
-                    if self.pid:
-                        self.mark_call()
+            url = self.get_argument(call, "URL") or ""
+            if asks_for(HOST_OF_URL.match(url), self.domains) and len(self.urls) < MAX_KEPT:
+                self.urls.append(url[:MAX_TEXT])
+                if self.pid:
+                    self.mark_call()
 
     def on_complete(self):
         for url in list(set(self.urls)):
