@@ -43,7 +43,7 @@ class anomalous_deletefile(Signature):
         ]
 
     def on_call(self, call, process):
-        if process["process_name"].lower() in self.safelistprocs:
+        if self.is_installed_program(process, self.safelistprocs):
             return
 
         if call["api"] == "NtDeleteFile" or call["api"] == "DeleteFileA" or call["api"] == "DeleteFileW":

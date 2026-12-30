@@ -50,8 +50,7 @@ class MassDataEncryption(Signature):
         ]
 
     def on_call(self, call, process):
-        pname = process["process_name"].lower()
-        if pname not in self.procwhitelist:
+        if not self.is_installed_program(process, self.procwhitelist):
             cryptkey = self.get_argument(call, "CryptKey")
             if cryptkey not in self.cryptkeys:
                 self.cryptkeys[cryptkey] = 1
@@ -94,7 +93,7 @@ class KernelCryptoDriverAbuse(Signature):
             return None
 
         pname = process.get("process_name", "").lower()
-        if not pname or pname in self.ignore_procs:
+        if not pname or self.is_installed_program(process, self.ignore_procs):
             return None
 
         if pid not in self.ksec_handles:
