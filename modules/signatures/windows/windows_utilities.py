@@ -18,6 +18,13 @@ def programs(command):
     return found
 
 
+def commands(results):
+    """The commands of a report without those of sandboxd's own launch: a batch file runs in the very shell that waited with ping."""
+    behavior = results.get("behavior", {})
+    launch = {p.get("environ", {}).get("CommandLine") for p in behavior.get("processes", []) if p.get("launcher")}
+    return [c for c in behavior.get("summary", {}).get("executed_commands", []) if " ".join(c.replace('"', "").split()) not in launch]
+
+
 class UsesWindowsUtilitiesScheduler(Signature):
     name = "uses_windows_utilities_to_create_scheduled_task"
     description = "Uses Windows utilities to create a scheduled task"
@@ -53,7 +60,7 @@ class UsesWindowsUtilitiesScheduler(Signature):
 class UsesWindowsUtilities(Signature):
     name = "uses_windows_utilities"
     description = "Uses Windows utilities for basic functionality"
-    severity = 2
+    severity = 1  # as any batch file and many an installer
     confidence = 80
     categories = ["command", "lateral"]
     authors = ["Cuckoo Technologies", "Kevin Ross"]
@@ -113,7 +120,7 @@ class UsesWindowsUtilities(Signature):
             "wusa",
         ]
         ret = False
-        for cmdline in self.results.get("behavior", {}).get("summary", {}).get("executed_commands", []):
+        for cmdline in commands(self.results):
             if not programs(cmdline).isdisjoint(utilities):
                 ret = True
                 self.data.append({"command": cmdline})
@@ -225,7 +232,7 @@ class ScriptToolExecuted(Signature):
 class SuspiciousPingUse(Signature):
     name = "suspicious_ping_use"
     description = "A ping command was executed with the -n argument possibly to delay analysis"
-    severity = 2
+    severity = 1  # 2 from half a minute: a few seconds are how a batch file waits
     confidence = 100
     categories = ["command"]
     authors = ["Kevin Ross"]
@@ -235,11 +242,13 @@ class SuspiciousPingUse(Signature):
 
     def run(self):
         ret = False
-        for cmdline in self.results.get("behavior", {}).get("summary", {}).get("executed_commands", []):
-            lower = cmdline.lower()
-            if "ping" in lower and ("-n" in lower or "/n" in lower):
+        for cmdline in commands(self.results):
+            count = re.search(r"\s[-/]n\s*(\d+)", cmdline, re.I)
+            if count and "ping" in programs(cmdline):
                 ret = True
                 self.data.append({"command": cmdline})
+                if len(count.group(1)) > 2 or int(count.group(1)) >= 30:
+                    self.severity = 2
 
         return ret
 
@@ -735,7 +744,7 @@ class UsesWindowsUtilitiesNTDSutil(Signature):
 class UsesWindowsUtilitiesXcopy(Signature):
     name = "uses_windows_utilities_xcopy"
     description = "Uses XCOPY for copying files"
-    severity = 2
+    severity = 1  # as any batch file
     categories = ["evasion"]
     authors = ["bartblaze"]
     minimum = "1.3"
