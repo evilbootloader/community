@@ -8,7 +8,8 @@ from lib.cuckoo.common.abstracts import Signature
 class ClickfraudVolume(Signature):
     name = "clickfraud_volume"
     description = "Attempts to disable browser navigation sounds, indicative of click fraud"
-    severity = 3
+    # So does every program that shows its own pages in Internet Explorer's window and does not want it to click
+    severity = 1
     categories = ["clickfraud"]
     authors = ["Optiv"]
     minimum = "1.3"
@@ -18,10 +19,10 @@ class ClickfraudVolume(Signature):
     filter_apinames = set(["CoInternetSetFeatureEnabled"])
 
     def on_call(self, call, process):
-        entry = int(self.get_argument(call, "FeatureEntry"), 10)
-        buf = self.get_argument(call, "Enabled")
+        entry = int(self.get_argument(call, "FeatureEntry"), 0)
+        buf = self.get_argument(call, "Enable")
         if buf:
-            enable = int(buf, 10)
+            enable = int(buf, 0)
         else:
             enable = None
 
