@@ -1,11 +1,12 @@
 # Linux rootkits and kernel-level code: preload hijacking, kernel modules,
 # eBPF programs, a new kernel loaded, physical memory.
 
+import posixpath
 import re
 
 from modules.signatures.drakvuf_utils import (
-    CommandSignature, KernelSignature, PathSignature, any_match, arg, compile_all, env_values, exec_info, label,
-    name, ok, plugin, to_int, u32,
+    CommandSignature, FdTable, KernelSignature, PathSignature, any_match, arg, compile_all, env_values, exec_info, label,
+    name, ok, plugin, resolve, to_int, u32,
 )
 
 
@@ -28,7 +29,9 @@ class LdPreloadRootkit(PathSignature):
 class LdPreloadEnvironment(KernelSignature):
     """A program started with LD_PRELOAD, LD_AUDIT or a library path in a
     temporary or hidden directory: code injected into it at load time.
-    procmon prints these variables (sandboxd/data/procmon-envs.txt)."""
+    procmon prints these variables (sandboxd/data/procmon-envs.txt). Each
+    name in them is taken for the file the loader opens, and a library the
+    sample wrote is its own wherever it is."""
 
     name = "linux_ld_preload_environment"
     description = "Starts a program with LD_PRELOAD or LD_AUDIT set, or a library path in a temporary location"
@@ -36,27 +39,64 @@ class LdPreloadEnvironment(KernelSignature):
     categories = ["injection", "stealth"]
     ttps = ["T1574", "T1574.006"]
     filter_apinames = {"do_execveat_common"}
-    _TEMP = compile_all((r"(?:^|:)/(?:tmp|var/tmp|dev/shm|run/user/\d+)/", r"/\.[^/:]+",))
+    _TEMP = compile_all((r"^/(?:tmp|var/tmp|dev/shm|run/user/\d+)/", r"/\.[^/]+/",))
     # Where an installed package's preload library lives: snap's launchers
-    # preload their own (bindtextdomain.so) into every snapped program.
-    _SYSTEM = re.compile(r"^(?:/snap/|/usr/(?:local/)?lib(?:32|64)?/|/lib(?:32|64)?/|/opt/)")
+    # preload their own (bindtextdomain.so) into every snapped program, and
+    # stdbuf one from /usr/libexec.
+    _SYSTEM = re.compile(r"^/(?:(?:snap|opt|system|system_ext|apex|vendor|product)|(?:usr/(?:local/)?)?lib(?:32|64|x32|exec)?)/")
+    _LIBRARY = re.compile(r"\.so(?:\.[0-9.]+)?$")
+
+    def __init__(self, *args, **kwargs):
+        KernelSignature.__init__(self, *args, **kwargs)
+        self.fds = FdTable()
+        self.from_cwd = {}      # temporary directory -> an exec that looks for libraries where it is started
+
+    @staticmethod
+    def _place(name, cwd):
+        path = resolve(name, cwd)
+        return "/" + path.lstrip("/") if path.startswith("/") else path
+
+    def _ordinary(self, entry, cwd, directories, programs):
+        """A preloaded library that is the system's or a package's."""
+        if "/" not in entry:
+            # A bare name (libmozsandbox.so) is looked up in the library
+            # path, like any NEEDED library.
+            return not any(programs._samples(directory + entry) for directory in directories)
+        path = self._place(entry, cwd)
+        # The loader puts more than one name for a $LIB, so what a `..` behind it leaves is not known
+        return bool(self._SYSTEM.match(path)) and not programs._samples(path) and not ("$" in entry and ".." in entry)
 
     def on_call(self, call, process):
         info = exec_info(call)
         if not info:
             return None
+        programs, cwd = self.running(call, process), info["cwd"]
+        paths = [value for value in env_values(info["env"], "LD_LIBRARY_PATH") if value]
+        directories = [self._place(e, cwd).rstrip("/") + "/" for value in paths for e in re.split("[:;]", value) if e]
         for var in ("LD_PRELOAD", "LD_AUDIT"):
             for value in env_values(info["env"], var):
-                entries = [e for e in re.split(r"[:\s]+", value) if e]
-                # A bare name (libmozsandbox.so) is looked up in the system's
-                # library path, like any NEEDED library.
-                if entries and not all("/" not in e or self._SYSTEM.match(e) for e in entries):
+                if not all(self._ordinary(e, cwd, directories, programs) for e in re.split(r"[:\s]+", value) if e):
                     self.severity = 3
                     self.hit({var: value, "image": info["image"], "process": label(process)})
-        for value in env_values(info["env"], "LD_LIBRARY_PATH"):
-            if any_match(self._TEMP, value):
-                self.hit({"LD_LIBRARY_PATH": value, "image": info["image"], "process": label(process)})
+        for value in paths:
+            entry = {"LD_LIBRARY_PATH": value, "image": info["image"], "process": label(process)}
+            elements = re.split("[:;]", value)
+            if any(any_match(self._TEMP, self._place(e, cwd).rstrip("/") + "/") for e in elements if e):
+                self.hit(entry)
+            elif "" in elements and any_match(self._TEMP, (cwd or "") + "/") and len(self.from_cwd) < self.MAX_DATA:
+                # An empty element is the working directory. `/opt/x/lib:$LD_LIBRARY_PATH` leaves one by
+                # mistake, so it counts with a library of the sample's there (on_complete)
+                self.from_cwd.setdefault(cwd, entry)
         return None
+
+    def on_complete(self):
+        if self.from_cwd:
+            theirs = {posixpath.dirname(path) for path, writers in self.fds.programs.writers.items()
+                      if None in writers and self._LIBRARY.search(path)}
+            for cwd, entry in self.from_cwd.items():
+                if cwd in theirs:
+                    self.hit(entry, mark=False)
+        return KernelSignature.on_complete(self)
 
 
 class KernelModuleLoad(KernelSignature):
