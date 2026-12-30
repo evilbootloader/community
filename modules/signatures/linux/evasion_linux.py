@@ -969,7 +969,7 @@ class ProcessHidingBindMount(KernelSignature):
             if any_match(self._COMMANDS, info["cmdline"]):
                 self.hit({"command": info["cmdline"], "process": label(process)})
             return None
-        target = resolve(str(arg(call, "target", "to_path") or ""), call.get("cwd"))
+        target = call.get("point") or resolve(str(arg(call, "target", "to_path") or ""), call.get("cwd"))
         flags = to_int(arg(call, "mountflags")) or 0
         if any_match(self._TARGET, target) or (target.lstrip("/") == "proc" and flags & MS_BIND == 0 and flags & 0x20):
             self.hit({"mount": "{} on {}".format(arg(call, "source", "from_path"), target), "flags": hex(flags),

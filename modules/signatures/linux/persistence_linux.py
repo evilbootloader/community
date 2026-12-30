@@ -425,6 +425,7 @@ class SetuidSetgid(KernelSignature):
             given = {"attribute": "security.capability"}
         elif service in CHMOD_SERVICES or service in self._NODES or service in OPEN_SERVICES and (open_flags(call) or 0) & O_CREAT:
             mode = to_int(arg(call, "mode"))
+            mode = call.get("open_mode") if mode is None else mode      # openat2's, in a struct
             # The kernel takes 16 bits of it. More, in a record that does not say where the call came from, is an
             # engine's from before 2026-11-13: the address the call returns to
             if mode is None or not mode & 0o6000 or mode >> 16 and not to_int(call.get("caller")):

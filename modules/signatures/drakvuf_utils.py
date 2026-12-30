@@ -469,7 +469,7 @@ def resolve(path, cwd=None):
     if not path:
         return path
     if path.startswith("/"):
-        return posixpath.normpath(path)
+        return "/" + posixpath.normpath(path).lstrip("/")       # normpath leaves two at the start
     return posixpath.normpath(posixpath.join(cwd, path)) if cwd else path
 
 
@@ -1129,7 +1129,7 @@ class Programs:
             if flags & MS_MGC_MSK == MS_MGC_VAL:
                 flags &= ~MS_MGC_MSK
             if target and ok(call) and not flags & MS_REMOUNT and (flags & MS_BIND or not flags & MS_PROPAGATION):
-                point = _one_name(resolve(target, call.get("cwd"))).rstrip("/")
+                point = _one_name(call.get("point") or resolve(target, call.get("cwd"))).rstrip("/")
                 self.trees.setdefault(point, set()).add(state[2])
         else:
             if state[0] in _PYTHON_MANAGERS and state[1] is not None and service in OPEN_SERVICES and ok(call) \
