@@ -18,7 +18,7 @@ from lib.cuckoo.common.abstracts import Signature
 
 class DEPBypass(Signature):
     name = "dep_bypass"
-    description = "DEP was bypassed by marking part of the heap executable"
+    description = "Made the stack of a thread or the data of an image executable (DEP bypass)"
     severity = 3
     categories = ["exploit"]
     authors = ["Optiv"]
@@ -28,54 +28,29 @@ class DEPBypass(Signature):
     ttps += ["T1562", "T1562.001"]  # MITRE v7,8
     mbcs = ["OB0006", "B0037"]
 
-    filter_apinames = set(["NtProtectVirtualMemory", "VirtualProtectEx"])
+    # The kernel's side: that also has the calls of a program that goes past ntdll
+    kernel_calls = True
+
+    filter_apinames = set(["NtProtectVirtualMemory"])
+
+    # DRAKVUF says what the memory is that a call makes executable (procmon's MemUse), and only of such a call.
+    # Private memory, going from RW to RWX, is what .NET, Java and VBA do with the code that they compile: it is
+    # none of the two, and nor is the code of an image, where Office, Chrome and .NET put their hooks.
+    USES = {"STACK": "the stack of the calling thread", "IMAGE_DATA": "the data of an image"}
 
     def __init__(self, *args, **kwargs):
         Signature.__init__(self, *args, **kwargs)
-        self.ignore_it = True
-        self.procs = set()
-        if self.results.get("target", {}).get("category", "") != "file" or self.results["info"]["package"] not in [
-            "exe",
-            "rar",
-            "zip",
-            "dll",
-            "regsvr",
-        ]:
-            self.ignore_it = False
+        self.found = {}
 
     def on_call(self, call, process):
-        if self.ignore_it:
-            return False
-
-        # CoW'd memory will still be MEM_IMAGE/MEM_MAPPED as appropriate
-        # MEM_PRIVATE = 0x20000
-        memtype = self.get_argument(call, "MemType")
-        if memtype is None:
-            return False
-
-        if memtype != 0x20000:
+        memory = self.USES.get(self.get_argument(call, "MemUse"))
+        if memory is None or not call["status"]:
             return
-
-        # PAGE_READWRITE = 4
-        # PAGE_EXECUTE_READWRITE = 0x40
-        oldprotect = 0
-        newprotect = 0
-        if call["api"] == "NtProtectVirtualMemory":
-            oldprotect = int(self.get_argument(call, "OldAccessProtection"), 16)
-            newprotect = int(self.get_argument(call, "NewAccessProtection"), 16)
-        else:
-            oldprotect = int(self.get_argument(call, "OldProtection"), 16)
-            newprotect = int(self.get_argument(call, "Protection"), 16)
-
-        if oldprotect == 4 and newprotect == 0x40:
-            self.procs.add(process["process_name"] + ":" + str(process["process_id"]))
-            if self.pid:
-                self.mark_call()
+        self.found[f"{process['process_name']}:{process['process_id']}", memory] = True
+        if self.pid:
+            self.mark_call()
 
     def on_complete(self):
-        for proc in self.procs:
-            self.data.append({"process": proc})
-
-        if self.procs:
-            return True
-        return False
+        for process, memory in self.found:
+            self.data.append({"process": process, "memory": memory})
+        return bool(self.found)
