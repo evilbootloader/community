@@ -48,7 +48,8 @@ class ThemidaPacked(Signature):
             "Registry Monitor - Sysinternals: www.sysinternals.com",
             "18467-41",
         ]
-        pid = str(process["process_id"])
+        # A PID can have been several processes
+        pid = process.get("seqid", process["process_id"])
         pname = process["process_name"]
         cname = self.get_argument(call, "ClassName")
         wname = self.get_argument(call, "WindowName")
