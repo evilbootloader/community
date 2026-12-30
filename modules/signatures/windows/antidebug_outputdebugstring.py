@@ -29,30 +29,34 @@ class antidebug_outputdebugstring(Signature):
     ttps += ["U0117"]  # Unprotect
     mbcs = ["OB0001", "B0001", "B0001.016"]
 
-    filter_apinames = set(["OutputDebugStringA", "OutputDebugStringW", "SetLastError", "GetLastError"])
+    filter_apinames = set(["OutputDebugStringA", "OutputDebugStringW", "GetLastError"])
 
     def __init__(self, *args, **kwargs):
         Signature.__init__(self, *args, **kwargs)
-        self.set_err = False
-        self.output = False
+        # (process, thread) -> the error OutputDebugString found and the one it left
+        self.written = {}
 
+    # SetLastError is ntdll's RtlSetLastWin32Error, which every program calls all the time and which is
+    # not hooked. That a program set an error itself is known from the thread's last error at
+    # OutputDebugString's entry, where no call of the thread that failed had left it.
     def on_call(self, call, process):
-        if call["api"] == "OutputDebugStringA" or call["api"] == "OutputDebugStringW":
-            if self.set_err:
-                self.output = True
+        thread = (process["process_id"], call["thread_id"])
+        if call["api"] != "GetLastError":
+            before = call.get("last_error_before")
+            if before and not call.get("last_error_by"):
+                self.written[thread] = (before, call.get("last_error", 0))
                 if self.pid:
                     self.mark_call()
             else:
-                self.output = False
-        elif call["api"] == "SetLastError":
-            self.output = False
-            self.set_err = True
-            if self.pid:
-                self.mark_call()
-        elif call["api"] == "GetLastError":
-            if not self.set_err or not self.output:
-                self.set_err = self.output = False
-
-    def on_complete(self):
-        if self.set_err and self.output:
-            return True
+                self.written.pop(thread, None)
+            return None
+        before, after = self.written.pop(thread, (None, None))
+        if before is None or not call.get("return"):
+            return None
+        # The answer to its question, and not another call's error
+        if int(str(call["return"]), 0) & 0xFFFFFFFF != after:
+            return None
+        if self.pid:
+            self.mark_call()
+        self.data.append({"error_set_before": before, "error_after": after})
+        return True
