@@ -215,9 +215,8 @@ class ExecutionFromSelfExtractingArchive(Signature):
 
     def on_call(self, call, _):
         if call["api"] == "NtCreateFile":
-            fileName = self.get_argument(call, "FileName")
-            handle = int(self.get_argument(call, "FileHandle"), 16)
-            if handle and "_sfx_access_check" in fileName:
+            fileName = self.get_argument(call, "FileName") or ""
+            if call["status"] and "_sfx_access_check" in fileName:
                 self.detected = True
 
     def on_complete(self):
@@ -856,9 +855,8 @@ class CredentialAccessViaWindowsCredentialHistory(Signature):
     def on_call(self, call, process):
         if not guests_own(self, process, self.whitelistProcessPaths):
             if call["api"] == "NtCreateFile":
-                fileName = self.get_argument(call, "FileName")
-                handle = int(self.get_argument(call, "FileHandle"), 16)
-                if handle and "\\microsoft\\protect\\credhist" in fileName.lower():
+                fileName = self.get_argument(call, "FileName") or ""
+                if call["status"] and "\\microsoft\\protect\\credhist" in fileName.lower():
                     if self.pid:
                         self.mark_call()
                     return True
