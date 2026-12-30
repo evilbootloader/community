@@ -8,6 +8,12 @@ from modules.signatures.drakvuf_utils import (
 )
 
 
+def _mark(who, cid):
+    """mark_call's entry for a call of before, `who` its (pid, seqid)."""
+    pid, seqid = who
+    return {"type": "call", "pid": pid, "cid": cid, **({"seqid": seqid} if seqid is not None else {})}
+
+
 class AntiDebugPtraceTraceme(KernelSignature):
     """PTRACE_TRACEME fails when a debugger is attached already, and once
     it succeeds no debugger can attach: the oldest Linux anti-debug check."""
@@ -70,13 +76,13 @@ class AntiDebugProcfsChecks(PathSignature):
 
     def __init__(self, *args, **kwargs):
         PathSignature.__init__(self, *args, **kwargs)
-        self.inspected = {}     # pid -> the pids whose entries it looked at
-        self.checks = {}        # pid -> [(entry, call index)] on its parent
+        self.inspected = {}     # (pid, seqid) -> the pids whose entries it looked at
+        self.checks = {}        # the same -> [(entry, call index)] on its parent
 
     def wanted(self, path, kind, call, process):
         if not PathSignature.wanted(self, path, kind, call, process) or self.fds.programs.process_tool(process.get("process_id")):
             return False
-        pid, parent = process.get("process_id"), process.get("parent_id")
+        pid, parent = (process.get("process_id"), self.seqid), process.get("parent_id")
         self.inspected.setdefault(pid, set()).add(path.split("/")[2])
         if parent not in (None, 0, 1) and path.startswith("/proc/{}/".format(parent)):
             entry = {"file": path, "operation": kind, "process": label(process)}
@@ -91,7 +97,7 @@ class AntiDebugProcfsChecks(PathSignature):
                 continue
             for entry, cid in checks[:self.MAX_DATA]:
                 self.data.append(entry)
-                self.data.append({"type": "call", "pid": pid, "cid": cid})
+                self.data.append(_mark(pid, cid))
         return any("file" in e for e in self.data)
 
 
@@ -120,7 +126,7 @@ class AntiDebugTrapHandler(KernelSignature):
         # i386's signal(sig, handler): SIG_DFL and SIG_IGN are 0 and 1
         if signum is None or to_int(arg(call, "act", "handler")) in (0, 1, None) or not ok(call):
             return None
-        pid = process.get("process_id")
+        pid = process.get("process_id"), self.seqid
         self.handled.setdefault(pid, set()).add(signum)
         if signum == 5:
             self.traps[pid] = (label(process), self.cid)
@@ -130,7 +136,7 @@ class AntiDebugTrapHandler(KernelSignature):
         for pid, (who, cid) in self.traps.items():
             if len(self.handled.get(pid, ())) < self.GENERIC:
                 self.data.append({"handler": "SIGTRAP", "process": who})
-                self.data.append({"type": "call", "pid": pid, "cid": cid})
+                self.data.append(_mark(pid, cid))
         return any("handler" in e for e in self.data)
 
 

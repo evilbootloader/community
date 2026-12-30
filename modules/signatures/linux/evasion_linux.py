@@ -3,6 +3,7 @@
 import posixpath
 import re
 
+from sandboxd.postprocessing.process_tree import cloned_pid
 from modules.signatures.drakvuf_utils import (
     HOME, INTERPRETERS, SHELLS, CommandSignature, FdTable, FileLineage, KernelSignature, PathSignature, LINUX_REBOOT_CMD, LINUX_REBOOT_MAGIC1,
     MMAP_SERVICES, MS_BIND, OPEN_SERVICES, PROT_EXEC, PROT_WRITE, RENAME_SERVICES, TIOCSTI, UNLINK_SERVICES, UTIME_SERVICES, WDIOC,
@@ -247,7 +248,7 @@ class SelfRename(KernelSignature):
         service = name(call)
         images = self.images.setdefault(pid, set())
         if service == "kernel_clone":
-            child = to_int(arg(call, "ProcessId", "NewPid"))
+            child = cloned_pid({"NewPid": to_int(arg(call, "ProcessId", "NewPid"))})
             if child is not None and child != pid:
                 self.images.setdefault(child, set()).update(images)
             return None

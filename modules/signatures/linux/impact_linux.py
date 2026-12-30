@@ -4,6 +4,7 @@
 import posixpath
 import re
 
+from sandboxd.postprocessing.process_tree import cloned_pid
 from modules.signatures.drakvuf_utils import (
     BLK_WIPE, CommandSignature, EXIT_SERVICES, FdTable, KernelSignature, LINUX_REBOOT_CMD, LINUX_REBOOT_MAGIC1, OPEN_SERVICES,
     PathSignature, RENAME_SERVICES, TRUNCATE_SERVICES, UNLINK_SERVICES, any_match, arg, compile_all, descendants, exec_info, file_events, label, name,
@@ -319,7 +320,7 @@ class Daemonize(KernelSignature):
         self.labels[pid] = label(process)
         since = self.forked.get(pid)
         if service == "kernel_clone":
-            child = to_int(arg(call, "ProcessId", "NewPid"))
+            child = cloned_pid({"NewPid": to_int(arg(call, "ProcessId", "NewPid"))})       # None: it failed
             if child is None or child == pid or "CLONE_THREAD" in str(arg(call, "Flags") or ""):
                 return None
             # The session, the working directory and stdio are inherited.
