@@ -4,10 +4,10 @@ import posixpath
 import re
 
 from modules.signatures.drakvuf_utils import (
-    HOME, CommandSignature, FdTable, FileLineage, KernelSignature, PathSignature, LINUX_REBOOT_CMD, LINUX_REBOOT_MAGIC1,
+    HOME, INTERPRETERS, SHELLS, CommandSignature, FdTable, FileLineage, KernelSignature, PathSignature, LINUX_REBOOT_CMD, LINUX_REBOOT_MAGIC1,
     MMAP_SERVICES, MS_BIND, OPEN_SERVICES, PROT_EXEC, PROT_WRITE, RENAME_SERVICES, TIOCSTI, UNLINK_SERVICES, UTIME_SERVICES, WDIOC,
     any_match, arg, args, base, command_words, compile_all, exec_info, label, mask_bits, mmap_anonymous, moved_files, name,
-    new_path, ok, open_flags, path_of, resolve, s32, script_of, to_int, u32,
+    new_path, ok, open_flags, open_writes, path_of, resolve, ret, s32, script_of, to_int, u32,
 )
 
 # Names a process takes to pass for something else: kernel threads, and the
@@ -331,37 +331,65 @@ class MasqueradeDaemonName(KernelSignature):
 
 class Timestomp(KernelSignature):
     """utime/utimes/utimensat/futimesat with times given (a NULL `times`
-    is "now", which every touch does), or touch with a date or reference."""
+    is "now", which every touch does), or touch with a date or reference.
+    Which times is in the process's memory. A script's interpreter that
+    writes a file while it has another open to read makes a copy or unpacks
+    an archive (shutil.copy2, tarfile, npm), and gives it the times of that."""
 
     name = "linux_timestomp"
     description = "Sets a file's timestamps to chosen values (timestomping)"
     severity = 2
     categories = ["stealth"]
     ttps = ["T1070", "T1070.006"]
-    filter_apinames = set(UTIME_SERVICES) | {"do_execveat_common", "kernel_clone"}
-    _COMMANDS = compile_all((r"\A(?>[\s\S]*?(?:^|[/\s])touch\s)\s*(?:\S+\s+)*(?:-[acm]*[rdt]\b|--reference|--date|-[acm]*\s*-d)",))
+    filter_apinames = UTIME_SERVICES | OPEN_SERVICES | {"do_execveat_common", "kernel_clone"}
+    # In a shell's line, up to the command's end: `touch x; grep -r y` is none. The touch it then runs is judged by _DATED
+    _COMMANDS = compile_all((r"\A(?>[\s\S]*?(?:^|[/\s])touch\s)[^\S\n]*(?:[^\s;&|]+[^\S\n]+)*(?:-[acm]*[rdt]\b|--reference|--date|-[acm]*\s*-d)",))
+    # An option of touch's own command line that gives a time, its value attached or not, a long one cut short
+    _DATED = re.compile(r"\s(?:-[acfhm]*[rdt]|--[dr])")
     # Programs that set times to preserve them: copies, archives, package
     # managers, browsers unpacking add-ons.
     _PRESERVERS = frozenset(("cp", "mv", "install", "rsync", "tar", "bsdtar", "unzip", "7z", "7za", "cpio", "gzip",
                              "gunzip", "xz", "zstd", "bzip2", "dpkg", "rpm", "apt", "snapd", "firefox", "chrome",
-                             "chromium", "touch", "wget", "curl", "pip", "pip3", "python3"))
+                             "chromium", "touch", "wget", "curl", "pip", "pip3"))
+    _SCRIPTED = INTERPRETERS - SHELLS
+    READING = 16        # files a script has open to read, the latest of them
 
     def __init__(self, *args, **kwargs):
         KernelSignature.__init__(self, *args, **kwargs)
         self.fds = FdTable()
+        self.reading = {}       # pid -> {fd: path} of what its script opened to read
+        self.copies = set()     # (pid, path) of what it wrote with one of those open
+
+    def _opened(self, call, pid):
+        path, reading = path_of(call), self.reading.setdefault(pid, {})
+        if not open_writes(open_flags(call)):
+            reading.pop(ret(call), None)
+            reading[ret(call)] = path
+            if len(reading) > self.READING:
+                del reading[next(iter(reading))]
+        elif any(source != path and (self.fds.get(pid, fd) or {}).get("path") == source for fd, source in reading.items()):
+            self.copies.add((pid, path))
+        else:
+            self.copies.discard((pid, path))
 
     def on_call(self, call, process):
         pid = process.get("process_id")
         self.fds.feed(call, pid)
-        programs = self.running(call, process)
+        program = self.running(call, process).name(pid)
         info = exec_info(call)
         if info is not None:
-            if any_match(self._COMMANDS, info["cmdline"]):
+            if any_match(self._COMMANDS, info["cmdline"]) or program == "touch" and self._DATED.search(info["cmdline"]):
                 self.hit({"command": info["cmdline"], "process": label(process)})
             return None
-        if name(call) in UTIME_SERVICES and ok(call) and to_int(arg(call, "times", "utimes")) not in (0, None) \
-                and programs.name(pid) not in self._PRESERVERS:
-            self.hit({"file": path_of(call), "process": label(process)})
+        if name(call) in OPEN_SERVICES:
+            if program in self._SCRIPTED and ok(call):
+                self._opened(call, pid)
+        elif name(call) in UTIME_SERVICES and ok(call) and to_int(arg(call, "times", "utimes")) not in (0, None) \
+                and program not in self._PRESERVERS:
+            # Without a name it is of the descriptor (futimens)
+            path = path_of(call) or (self.fds.get(pid, arg(call, "dirfd")) or {}).get("path")
+            if program not in self._SCRIPTED or (pid, path) not in self.copies:
+                self.hit({"file": path, "process": label(process)})
         return None
 
 
