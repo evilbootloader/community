@@ -5,7 +5,7 @@ import posixpath
 from modules.signatures.drakvuf_utils import (
     HOME, CommandSignature, FdTable, FileLineage, KernelSignature, PathSignature, LINUX_REBOOT_CMD, LINUX_REBOOT_MAGIC1,
     MMAP_SERVICES, MS_BIND, PROT_EXEC, PROT_WRITE, RENAME_SERVICES, TIOCSTI, UNLINK_SERVICES, UTIME_SERVICES, WDIOC,
-    any_match, arg, args, base, compile_all, exec_info, label, mask_bits, mmap_anonymous, moved_files, name,
+    any_match, arg, args, base, command_words, compile_all, exec_info, label, mask_bits, mmap_anonymous, moved_files, name,
     new_path, ok, open_flags, path_of, resolve, s32, script_of, to_int, u32,
 )
 
@@ -356,10 +356,12 @@ class Timestomp(KernelSignature):
 
 
 class LogTampering(PathSignature):
-    """Logs truncated, deleted or renamed away, and the login records
-    (utmp, wtmp, btmp, lastlog) written, which is how log cleaners remove
-    single entries. A process appending to a log file of its own is not
-    this."""
+    """Logs truncated, deleted or renamed away, a log of the system's that a
+    file was renamed over (`grep -v me auth.log > x; mv x auth.log`) or that
+    is now a link to /dev/null, and the login records (utmp, wtmp, btmp,
+    lastlog) written, which is how log cleaners remove single entries. Not a
+    process that appends to a log, nor a log of its own that an installer
+    moves to /var/log, nor logrotate with the guest's configuration."""
 
     name = "linux_log_tampering"
     description = "Deletes, truncates or rewrites system logs or login records"
@@ -372,11 +374,46 @@ class LogTampering(PathSignature):
                 r"(?:rm|unlink)\s+.*/var/log/", r"logrotate\s+-f", r"utmpdump\s+-r",
                 r"(?:auditctl\s+-D|service\s+rsyslog\s+stop|systemctl\s+stop\s+(?:rsyslog|systemd-journald|syslog))")
     _LOGIN_RECORDS = compile_all((r"^/var/(?:log|run)/(?:wtmp|btmp|lastlog|faillog|utmp)$", r"^/run/utmp$"))
+    # The logs of rsyslog, journald, auditd and the web servers: there before the sample, so a rename to one replaced it
+    _SYSTEM_LOGS = compile_all((
+        r"^/var/(?:log|adm)/(?:(?:syslog|messages|secure|maillog|cron|debug|dmesg|(?:auth|kern|daemon|user|mail|cron|boot|sudo)\.log|"
+        r"audit/audit\.log)(?:\.\d+)?|journal/.+|(?:apache2|httpd|nginx)/[^/]*(?:access|error)[^/]*)$",))
+    _ROTATION = compile_all((r"^/etc/logrotate\.(?:conf$|d/)", r"^/var/lib/logrotate/"))
+
+    def __init__(self, *args, **kwargs):
+        PathSignature.__init__(self, *args, **kwargs)
+        self.rotating = set()   # pids whose command line names the guest's logrotate configuration and no other file
+        self.rotated = []       # what logrotate did in those
+
+    def on_call(self, call, process):
+        info = exec_info(call)
+        if info is not None:
+            self.rotating.discard(process.get("process_id"))
+            words = command_words(info["cmdline"])[2]
+            if words and all(any_match(self._ROTATION, word) for word in words):
+                self.rotating.add(process.get("process_id"))
+        return PathSignature.on_call(self, call, process)
 
     def wanted(self, path, kind, call, process):
         if not PathSignature.wanted(self, path, kind, call, process):
             return False
-        return kind != "write" or any_match(self._LOGIN_RECORDS, path) is not None
+        if kind == "write" and not any_match(self._LOGIN_RECORDS, path) and not (
+                any_match(self._SYSTEM_LOGS, path) and (name(call) in RENAME_SERVICES or arg(call, "target") == "/dev/null")):
+            return False
+        pid = process.get("process_id")
+        if pid in self.rotating and self.fds.programs.name(pid) == "logrotate":
+            if len(self.rotated) < self.MAX_DATA:
+                self.rotated.append({"file": path, "operation": kind, "process": label(process)})
+            return False
+        return True
+
+    def on_complete(self):
+        # logrotate did what the sample told it, where that wrote the configuration
+        if self.rotated and any(None in writers and any_match(self._ROTATION, path)
+                                for path, writers in self.fds.programs.writers.items()):
+            for entry in self.rotated:
+                self.hit(entry, mark=False)
+        return PathSignature.on_complete(self)
 
 
 class KernelLogClear(CommandSignature):
