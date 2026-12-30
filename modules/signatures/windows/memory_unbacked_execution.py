@@ -82,6 +82,8 @@ class UnbackedVehRegistration(Signature):
 
     filter_apinames = UnbackedMemory.CALLS | {
         "AddVectoredExceptionHandler",
+        # What that is in ntdll, and what the hook is on
+        "RtlAddVectoredExceptionHandler",
     }
 
     def __init__(self, *args, **kwargs):
@@ -97,7 +99,7 @@ class UnbackedVehRegistration(Signature):
         if self.memory.follow(self, call, process):
             return
 
-        if api == "AddVectoredExceptionHandler":
+        if api in ("AddVectoredExceptionHandler", "RtlAddVectoredExceptionHandler"):
             handler_addr = self.get_argument(call, "Handler")
             if handler_addr:
                 try:
