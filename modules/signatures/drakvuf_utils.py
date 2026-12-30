@@ -274,6 +274,16 @@ EXECVE_SERVICES = frozenset(("execve", "execveat"))
 EXIT_SERVICES = frozenset(("exit", "exit_group", "do_exit"))
 
 
+# What a session's programs keep in /run/user: GTK's every start opens this one to write
+_SESSION_FILE = re.compile(r"^/run/user/[0-9]+/dconf/user$")
+
+
+def made_up(path):
+    """No file that anybody keeps: the kernel's own file systems. /dev/shm
+    and /run/user/<uid> are in memory, and hold files like any other."""
+    return path.startswith(("/proc/", "/sys/", "/dev/")) and not path.startswith("/dev/shm/") or _SESSION_FILE.match(path) is not None
+
+
 def _clean(path):
     if not isinstance(path, str) or not path or path.startswith("0x"):
         return None    # a pointer DRAKVUF could not read

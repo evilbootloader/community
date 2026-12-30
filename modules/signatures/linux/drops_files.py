@@ -4,9 +4,7 @@
 # values as strings and counted every open as a drop.
 
 from lib.cuckoo.common.abstracts import Signature
-from modules.signatures.drakvuf_utils import OPEN_SERVICES, O_CREAT, label, name, ok, open_flags, path_of, with_rest
-
-PSEUDO = ("/proc/", "/sys/", "/dev/", "/run/user/")
+from modules.signatures.drakvuf_utils import OPEN_SERVICES, O_CREAT, label, made_up, name, ok, open_flags, path_of, with_rest
 
 
 class LinuxDropsFiles(Signature):
@@ -34,7 +32,7 @@ class LinuxDropsFiles(Signature):
         if not (open_flags(call) or 0) & O_CREAT:
             return None
         path = path_of(call)
-        if path and not path.startswith(PSEUDO) and path not in self.dropped:
+        if path and not made_up(path) and path not in self.dropped:
             self.dropped.add(path)
             if len(self.dropped) <= 50:
                 self.data.append({"DroppedFile": path, "process": label(process)})

@@ -3,7 +3,8 @@
 # argument names and compared return values as strings ("0").
 
 from lib.cuckoo.common.abstracts import Signature
-from modules.signatures.drakvuf_utils import FdTable, OPEN_SERVICES, O_CREAT, O_TRUNC, arg, label, name, ok, open_flags, path_of, to_int, with_rest
+from modules.signatures.drakvuf_utils import FdTable, OPEN_SERVICES, O_CREAT, O_TRUNC, arg, label, made_up, name, ok, open_flags, path_of, \
+    to_int, with_rest
 
 
 class LinuxDeletesFiles(Signature):
@@ -47,7 +48,8 @@ class LinuxDeletesFiles(Signature):
             # O_CREAT|O_TRUNC is fopen(path, "w") making a file, whether
             # one was there or not; O_TRUNC alone empties one that was.
             path = path_of(call)
-        if path and not path.startswith(("/proc/", "/sys/", "/dev/")) and path not in self.deleted:
+        # sem_open(3) makes a semaphore under another name first and unlinks that; the file's making is drops_files' to say
+        if path and not made_up(path) and not path.startswith("/dev/shm/sem.") and path not in self.deleted:
             self.deleted.add(path)
             if len(self.deleted) <= 50:
                 self.data.append({"DeletedFile": path, "operation": service, "process": label(process)})

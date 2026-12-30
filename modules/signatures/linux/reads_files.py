@@ -4,9 +4,9 @@
 # through the opens before it (and filetracer's FileName).
 
 from lib.cuckoo.common.abstracts import Signature
-from modules.signatures.drakvuf_utils import FdTable, arg, label, name, ok, with_rest
+from modules.signatures.drakvuf_utils import FdTable, arg, label, made_up, name, ok, with_rest
 
-PSEUDO = ("/proc/", "/sys/", "/dev/", "/run/", "/etc/ld.so.cache", "/usr/lib/locale/", "/usr/share/locale/")
+PSEUDO = ("/run/", "/etc/ld.so.cache", "/usr/lib/locale/", "/usr/share/locale/")
 
 
 class LinuxReadsFiles(Signature):
@@ -38,7 +38,7 @@ class LinuxReadsFiles(Signature):
         entry = self.fds.get(pid, arg(call, "fd")) or {}
         path = entry.get("path") if entry.get("kind") == "file" else None
         path = path or (arg(call, "FileName") if entry.get("kind") is None else None)
-        if path and isinstance(path, str) and path.startswith("/") and not path.startswith(PSEUDO) \
+        if path and isinstance(path, str) and path.startswith("/") and not made_up(path) and not path.startswith(PSEUDO) \
                 and path not in self.files and not path.endswith((".so", ".mo")) and ".so." not in path:
             self.files.add(path)
             if len(self.files) <= 50:
