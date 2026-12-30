@@ -953,6 +953,12 @@ class FileLineage:
 _SYSTEM_PROGRAMS = re.compile(r"^/(?:usr|bin|sbin|lib\w*|opt|snap|system|system_ext|apex|vendor|product)/")
 _SYSTEM_LIBRARIES = re.compile(r"^/(?:usr/)?(?:local/)?lib(?:32|64|x32|exec)?/|^/(?:snap|system|apex|vendor)/")
 _LOADER_VARIABLES = ("LD_PRELOAD", "LD_AUDIT", "LD_LIBRARY_PATH")
+# Where a system keeps files of its own, and no sample is put (sandboxd/guests.py, PATHS)
+_SYSTEM_PLACES = re.compile(r"^/(?:usr|bin|sbin|lib\w*|opt|snap|etc|var(?!/tmp(?:/|$))|boot|system|system_ext|apex|vendor|product)(?:/|$)")
+# The package managers that are Python programs, where Python looks for its modules, and what it takes for code
+_PYTHON_MANAGERS = frozenset(("unattended-upgrade", "unattended-upgrades", "yum", "dnf"))
+_PYTHON_VARIABLES = ("PYTHONPATH", "PYTHONHOME", "PYTHONUSERBASE")
+_PYTHON_CODE = re.compile(r"\.(?:py|pyc|pth|zip|egg)$")
 _PACKAGE_FILE = re.compile(r"\.(?:deb|rpm|apk|snap|flatpak(?:ref)?|pkg\.tar(?:\.\w+)?)$")
 # What says where a package manager gets its packages, and whom it believes
 _PACKAGE_SOURCES = re.compile(r"^/etc/(?:apt|dpkg|yum|yum\.repos\.d|dnf|zypp|pacman\.d|apk|flatpak)/|^/etc/(?:pacman|yum)\.conf$|"
@@ -972,6 +978,7 @@ class ManagerRun:
         self.parent = parent    # the run it was started beneath
         self.commands = []
         self.images = set()
+        self.loaded = set()     # the libraries and modules its processes loaded
         self.words = set()
         self.held = {}          # signature -> {path: True}, in order
 
@@ -987,6 +994,9 @@ class Programs:
     `name(pid)`: that program's name, None for one that is not the system's: a
     file elsewhere, one the sample wrote or mounted over, one run with a library
     of the sample's, one the sample wrote into or has set the registers of.
+    A package manager and a process tool are asked what they load, too: which
+    variable or file led there is the sample's to choose, and procmon prints
+    only those of procmon-envs.txt; the file the kernel maps is not.
 
     `manager(pid)`: the ManagerRun a process is part of while it runs a package
     manager, itself or as a fork of one; an exec of anything else ends it, so a
@@ -999,7 +1009,7 @@ class Programs:
     One of these is in every FdTable and shared with it: fed with each call
     before it is asked, and the first of the signatures counts."""
 
-    APIS = OPEN_SERVICES | RENAME_SERVICES | LINK_SERVICES | FdTable.APIS | frozenset((
+    APIS = OPEN_SERVICES | RENAME_SERVICES | LINK_SERVICES | MMAP_SERVICES | FdTable.APIS | frozenset((
         "do_execveat_common", "mount", "move_mount", "ptrace", "__x64_sys_ptrace", "process_vm_writev"))
 
     def __init__(self):
@@ -1009,7 +1019,7 @@ class Programs:
         self.runs = []
         self.writers = {}       # path -> {the writer's ManagerRun, None for the sample itself}
         self.mounts = {}        # mount point -> the same
-        self.taken = set()      # pids with code of the sample's in them: another process wrote it there
+        self.taken = set()      # pids with code of the sample's in them: another process wrote it there, or it was loaded
         self.exec_by_manager = False    # of the exec fed last: a package manager starting one
 
     # -- what a signature asks ----------------------------------------------------
@@ -1050,8 +1060,12 @@ class Programs:
             child = cloned_pid(call)
             if child is not None and child != pid:
                 self.born.setdefault((child, seqid), []).append((state[:3], pid in self.taken))
-        elif state[1] is not None:
-            return          # a package manager's own files and mounts
+        elif service in MMAP_SERVICES:
+            if (state[1] is not None or state[0] in PROCESS_TOOLS) and (mask_bits(arg(call, "prot")) or 0) & PROT_EXEC:
+                self._loads(pid, state[1], path_of(call) or _clean(arg(call, "FileName")))
+        elif state[1] is not None:      # a package manager's own files and mounts
+            if state[0] in _PYTHON_MANAGERS and service in OPEN_SERVICES and ok(call) and _PYTHON_CODE.search(path_of(call) or ""):
+                self._loads(pid, state[1], path_of(call))
         elif service in ("ptrace", "__x64_sys_ptrace", "process_vm_writev"):
             target = to_int(arg(call, "TargetPID", "pid"))
             if target not in (None, pid) and (service == "process_vm_writev"
@@ -1088,14 +1102,32 @@ class Programs:
         else:
             self.state[pid] = (program, None, under, seqid)
 
+    def _loads(self, pid, run, path):
+        """A process of the system's program loads code from `path`."""
+        if path and (not _SYSTEM_PLACES.match(path) or self._samples(path)):
+            self.taken.add(pid)
+        elif path and run is not None:
+            run.loaded.add(path)
+
     def _program(self, info, image):
         """The name of the system's program an exec runs, None for another."""
         filename = info["filename"]
         if image is None or not _SYSTEM_PROGRAMS.match(image) or self._samples(image):
             return None
         for variable in _LOADER_VARIABLES:
-            for part in re.split(r"[:\s]+", ":".join(env_values(info["env"], variable))):
-                if "/" in part and (not _SYSTEM_LIBRARIES.match(posixpath.normpath(part) + "/") or self._samples(part)):
+            for part in re.split(r"[:;\s]+", ":".join(env_values(info["env"], variable))):
+                # A library's bare name is looked for where the others are; a
+                # directory's starts at the working directory. An empty one
+                # (`/usr/local/lib:`) is that directory as well, and mostly by
+                # accident: whether anything is loaded from there, _loads says
+                if "/" in part or part and variable == "LD_LIBRARY_PATH":
+                    part = resolve(part, info["cwd"])
+                    if not _SYSTEM_LIBRARIES.match(part + "/") or self._samples(part):
+                        return None
+        for variable in _PYTHON_VARIABLES if posixpath.basename(filename) in _PYTHON_MANAGERS else ():
+            # (Printed when procmon-envs.txt has them; without them a module says it when it is opened)
+            for part in filter(None, ":".join(env_values(info["env"], variable)).split(":")):
+                if not _SYSTEM_PLACES.match(resolve(part, info["cwd"])):
                     return None
         if _SYSTEM_PROGRAMS.match(filename):
             # The name it was asked for by: /bin/ps is busybox's, vi is
@@ -1151,6 +1183,9 @@ class Programs:
                 if the_samples(self.writers.get(image, ()), run) or any(
                         the_samples(self.mounts[point], run) for point in self._mounted(image)):
                     return "it replaced the program " + image
+            for path in sorted(run.loaded):
+                if the_samples(self.writers.get(path, ()), run):
+                    return "it wrote " + path
             for word in sorted(run.words):
                 if the_samples(self.writers.get(word, ()), run):
                     return "it wrote " + word
