@@ -15,7 +15,7 @@
 
 from lib.cuckoo.common.abstracts import Signature
 
-from modules.signatures.windows_memory import UnbackedMemory
+from modules.signatures.windows_memory import UnbackedMemory, argument, changes_code, instance, number
 
 
 class UnbackedExceptionFilter(Signature):
@@ -473,13 +473,11 @@ class UnbackedEtwPatching(Signature):
     evented = True
     ttps = ["T1562.006"]
 
-    ETW_TARGETS = (
-        "etweventwrite",
-        "etw_write",
-        "ntdll",
-    )
+    ETW_TARGETS = ("etweventwrite", "etwpeventwrite", "nttraceevent", "zwtraceevent", "nttracecontrol", "zwtracecontrol")
 
-    filter_apinames = UnbackedMemory.CALLS | {
+    RESOLVES = {"GetProcAddress", "LdrGetProcedureAddress", "LdrGetProcedureAddressForCaller"}
+
+    filter_apinames = UnbackedMemory.CALLS | RESOLVES | {
         "NtProtectVirtualMemory",
         "VirtualProtect",
         "VirtualProtectEx",
@@ -491,12 +489,18 @@ class UnbackedEtwPatching(Signature):
         Signature.__init__(self, *args, **kwargs)
         self.ret = False
         self.memory = UnbackedMemory()
-        self._pid_phases = {}
+        self.functions = {}     # process: {where it is: a function of ETW}
         self.etw_events = set()
 
     def on_call(self, call, process):
         api = call["api"]
-        pid = process.get("process_id")
+
+        if api in self.RESOLVES:
+            name = self.get_argument(call, "ProcedureName") or self.get_argument(call, "lpProcName") or ""
+            at = number(call["return"]) if api == "GetProcAddress" else argument(self, call, "ProcedureAddress")
+            if at and name.lower().startswith(self.ETW_TARGETS):
+                self.functions.setdefault(instance(process), {})[at] = name
+            return
 
         if self.memory.follow(self, call, process):
             return
@@ -515,27 +519,16 @@ class UnbackedEtwPatching(Signature):
 
         proc_name = process.get("process_name", "unknown")
 
-        if api in ("NtProtectVirtualMemory", "VirtualProtect", "VirtualProtectEx"):
-            target_addr = (self.get_argument(call, "BaseAddress") or self.get_argument(call, "lpAddress") or "").lower()
-            module_label = (self.get_argument(call, "ModuleName") or "").lower()
-            if "ntdll" in target_addr + " " + module_label:
-                if pid not in self._pid_phases:
-                    self._pid_phases[pid] = set()
-                self._pid_phases[pid].add("protect")
-
-        elif api in ("NtWriteVirtualMemory", "WriteProcessMemory"):
-            target_label = (
-                self.get_argument(call, "BaseAddress")
-                or self.get_argument(call, "lpBaseAddress")
-                or self.get_argument(call, "ModuleName")
-                or self.get_argument(call, "HandleName")
-                or ""
-            ).lower()
-            is_etw_target = any(t in target_label for t in self.ETW_TARGETS)
-            has_prior_protect = "protect" in self._pid_phases.get(pid, set())
-            if is_etw_target or has_prior_protect:
+        # ntdll is written to for other ends too: only where a function of
+        # ETW was found
+        changed = changes_code(self, call, process)
+        if changed:
+            address, size = changed
+            functions = self.functions.get(instance(process), {})
+            found = sorted(name for at, name in functions.items() if address <= at < address + size)
+            if found:
                 event_msg = (
-                    f"{proc_name} wrote into ETW/ntdll region (target: '{target_label or 'unknown'}') "
+                    f"{proc_name} wrote into or made writable {', '.join(found)} of ntdll at {address:#x} "
                     f"from unbacked caller {caller_addr}"
                 )
                 if event_msg not in self.etw_events:
@@ -560,13 +553,6 @@ class UnbackedAmsiPatching(Signature):
     evented = True
     ttps = ["T1562.001"]
 
-    AMSI_TARGETS = (
-        "amsiscanbuffer",
-        "amsiutils",
-        "amsi.dll",
-        "amsi",
-    )
-
     filter_apinames = UnbackedMemory.CALLS | {
         "NtProtectVirtualMemory",
         "VirtualProtect",
@@ -581,12 +567,10 @@ class UnbackedAmsiPatching(Signature):
         Signature.__init__(self, *args, **kwargs)
         self.ret = False
         self.memory = UnbackedMemory()
-        self._pid_phases = {}
         self.amsi_events = set()
 
     def on_call(self, call, process):
         api = call["api"]
-        pid = process.get("process_id")
 
         if self.memory.follow(self, call, process):
             return
@@ -605,27 +589,12 @@ class UnbackedAmsiPatching(Signature):
 
         proc_name = process.get("process_name", "unknown")
 
-        if api in ("NtProtectVirtualMemory", "VirtualProtect", "VirtualProtectEx"):
-            target_addr = (self.get_argument(call, "BaseAddress") or self.get_argument(call, "lpAddress") or "").lower()
-            module_label = (self.get_argument(call, "ModuleName") or "").lower()
-            if any(t in target_addr + " " + module_label for t in self.AMSI_TARGETS):
-                if pid not in self._pid_phases:
-                    self._pid_phases[pid] = set()
-                self._pid_phases[pid].add("protect")
-
-        elif api in ("NtWriteVirtualMemory", "WriteProcessMemory"):
-            target_label = (
-                self.get_argument(call, "BaseAddress")
-                or self.get_argument(call, "lpBaseAddress")
-                or self.get_argument(call, "ModuleName")
-                or self.get_argument(call, "HandleName")
-                or ""
-            ).lower()
-            is_amsi_target = any(t in target_label for t in self.AMSI_TARGETS)
-            has_prior_protect = "protect" in self._pid_phases.get(pid, set())
-            if is_amsi_target or has_prior_protect:
+        changed = changes_code(self, call, process)
+        if changed:
+            address, _ = changed
+            if self.memory.module(process, address) == "amsi.dll":
                 event_msg = (
-                    f"{proc_name} wrote into AMSI region (target: '{target_label or 'unknown'}') "
+                    f"{proc_name} wrote into or made writable the code of amsi.dll at {address:#x} "
                     f"from unbacked caller {caller_addr}"
                 )
                 if event_msg not in self.amsi_events:
@@ -634,9 +603,10 @@ class UnbackedAmsiPatching(Signature):
                     self.ret = True
 
         elif api in ("LdrUnloadDll", "FreeLibrary"):
-            dll_name = (self.get_argument(call, "FileName") or self.get_argument(call, "lpLibFileName") or "").lower()
-            if any(t in dll_name for t in self.AMSI_TARGETS):
-                event_msg = f"{proc_name} unloaded AMSI DLL ('{dll_name}') " f"from unbacked caller {caller_addr}"
+            # A module's handle is where it is
+            handle = argument(self, call, "hLibModule", "DllHandle") or 0
+            if self.memory.module(process, handle) == "amsi.dll":
+                event_msg = f"{proc_name} unloaded amsi.dll from unbacked caller {caller_addr}"
                 if event_msg not in self.amsi_events:
                     self.amsi_events.add(event_msg)
                     self.mark_call()

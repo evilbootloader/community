@@ -83,6 +83,26 @@ def done(call):
     return call["status"] is not False or value & 0xFFFFFFFF == STATUS_PARTIAL_COPY
 
 
+def changes_code(sig, call, process):
+    """(address, size) of the code of its own that a call lets `process` write,
+    or writes. A protection without execution is not that: the loader gives
+    one to the tables of every module, and so to those of one that
+    shellcode loads."""
+    api = call["api"]
+    if target_of(sig, call, process) not in (None, process["process_id"]) or not done(call):
+        return None
+    if api in WRITES:
+        names = ("NumberOfBytesToWrite", "nSize")
+    elif api in ("NtProtectVirtualMemory", "VirtualProtect", "VirtualProtectEx"):
+        names = ("RegionSize", "dwSize")
+        if not (argument(sig, call, "NewProtection", "NewAccessProtection", "flNewProtect") or 0) & WRITABLE_CODE:
+            return None
+    else:
+        return None
+    address = argument(sig, call, "BaseAddress", "lpBaseAddress", "lpAddress")
+    return None if address is None else (address, argument(sig, call, *names) or 1)
+
+
 class Creations:
     """The calls of a process on other processes, without what a creation does
     in the process it makes.
