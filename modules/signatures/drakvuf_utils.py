@@ -154,6 +154,8 @@ SIGNALS = {1: "SIGHUP", 2: "SIGINT", 9: "SIGKILL", 15: "SIGTERM", 19: "SIGSTOP",
 
 ENOEXEC = 8
 
+F_DUPFD = (0, 1030)     # and F_DUPFD_CLOEXEC
+
 PROT_READ, PROT_WRITE, PROT_EXEC = 0x1, 0x2, 0x4
 MAP_SHARED, MAP_PRIVATE, MAP_FIXED, MAP_ANONYMOUS, MAP_HUGETLB = 0x01, 0x02, 0x10, 0x20, 0x40000
 _MASK_NAMES = {
@@ -813,7 +815,7 @@ class FdTable:
     processes' (ForkMap), so it is replaced and never changed."""
 
     APIS = frozenset(("open", "openat", "openat2", "creat", "memfd_create", "socket", "socketpair",
-                      "connect", "bind", "listen", "accept", "accept4", "dup", "dup2", "dup3",
+                      "connect", "bind", "listen", "accept", "accept4", "dup", "dup2", "dup3", "fcntl", "fcntl64",
                       "close", "kernel_clone", "pipe", "pipe2"))
     _ENDPOINT_KEYS = ("protocol", "remoteip", "remoteport", "localip", "localport", "remotepath",
                       "localpath", "sockettype")
@@ -906,7 +908,7 @@ class FdTable:
         elif service in ("accept", "accept4"):
             listener = self.get(pid, arg(call, "sockfd"))
             table[result] = {"kind": "socket", "accepted": True, "domain": (listener or {}).get("domain")}
-        elif service in ("dup", "dup2", "dup3"):
+        elif service in ("dup", "dup2", "dup3") or service in ("fcntl", "fcntl64") and u32(arg(call, "cmd")) in F_DUPFD:
             old = self.get(pid, arg(call, "oldfd", "fd"))
             if old is not None:
                 table[result] = old
