@@ -14,9 +14,10 @@
 # along with this program.  If not, see <http://www.gnu.org/licenses/>.
 
 from lib.cuckoo.common.abstracts import Signature
+from modules.signatures.registry_utils import SwitchedOff
 
 
-class RemovesUsernameStartMenu(Signature):
+class RemovesUsernameStartMenu(SwitchedOff, Signature):
     name = "removes_username_startmenu"
     description = "Removes Username from Start menu"
     severity = 3
@@ -30,7 +31,7 @@ class RemovesUsernameStartMenu(Signature):
 
     def run(self):
         indicators = [
-            r"HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Policies\\Explorer\\NoUserNameInStartMenu",
+            r".*\\Software\\(Wow6432Node\\)?Microsoft\\Windows\\CurrentVersion\\Policies\\Explorer\\NoUserNameInStartMenu",
         ]
 
         for indicator in indicators:

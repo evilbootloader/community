@@ -14,9 +14,10 @@
 # along with this program.  If not, see <http://www.gnu.org/licenses/>.
 
 from lib.cuckoo.common.abstracts import Signature
+from modules.signatures.registry_utils import SwitchedOff
 
 
-class RemovesPinnedPrograms(Signature):
+class RemovesPinnedPrograms(SwitchedOff, Signature):
     name = "removes_pinned_programs"
     description = "Removes Start menu and Taskbar pinned programs"
     severity = 2
@@ -30,8 +31,8 @@ class RemovesPinnedPrograms(Signature):
 
     def run(self):
         indicators = (
-            r"HKEY_CURRENT_USER\\Software\\Policies\\Microsoft\\Windows\\Explorer\\TaskbarNoPinnedList",
-            r"HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Policies\\Explorer\\NoStartMenuPinnedList",
+            r".*\\Software\\(Wow6432Node\\)?Policies\\Microsoft\\Windows\\Explorer\\TaskbarNoPinnedList",
+            r".*\\Software\\(Wow6432Node\\)?Microsoft\\Windows\\CurrentVersion\\Policies\\Explorer\\NoStartMenuPinnedList",
         )
 
         for indicator in indicators:

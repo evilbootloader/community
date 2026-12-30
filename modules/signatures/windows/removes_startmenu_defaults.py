@@ -14,9 +14,10 @@
 # along with this program.  If not, see <http://www.gnu.org/licenses/>.
 
 from lib.cuckoo.common.abstracts import Signature
+from modules.signatures.registry_utils import SwitchedOff
 
 
-class RemovesStartMenuDefaults(Signature):
+class RemovesStartMenuDefaults(SwitchedOff, Signature):
     name = "removes_startmenu_defaults"
     description = "Removes default programs, folders and network connections from Start menu"
     severity = 2
@@ -30,10 +31,10 @@ class RemovesStartMenuDefaults(Signature):
 
     def run(self):
         indicators = (
-            r"HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Policies\\Explorer\\NoSMConfigurePrograms",
-            r"HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Policies\\Explorer\\NoSMMyDocs",
-            r"HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Policies\\Explorer\\NoSMMyPictures",
-            r"HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Policies\\Explorer\\NoNetworkConnections",
+            r".*\\Software\\(Wow6432Node\\)?Microsoft\\Windows\\CurrentVersion\\Policies\\Explorer\\NoSMConfigurePrograms",
+            r".*\\Software\\(Wow6432Node\\)?Microsoft\\Windows\\CurrentVersion\\Policies\\Explorer\\NoSMMyDocs",
+            r".*\\Software\\(Wow6432Node\\)?Microsoft\\Windows\\CurrentVersion\\Policies\\Explorer\\NoSMMyPictures",
+            r".*\\Software\\(Wow6432Node\\)?Microsoft\\Windows\\CurrentVersion\\Policies\\Explorer\\NoNetworkConnections",
         )
 
         for indicator in indicators:

@@ -14,9 +14,10 @@
 # along with this program.  If not, see <http://www.gnu.org/licenses/>.
 
 from lib.cuckoo.common.abstracts import Signature
+from modules.signatures.registry_utils import SwitchedOff
 
 
-class DisablesEventLogging(Signature):
+class DisablesEventLogging(SwitchedOff, Signature):
     name = "disables_event_logging"
     description = "Disables Event Logging"
     severity = 3
@@ -30,7 +31,7 @@ class DisablesEventLogging(Signature):
     mbcs += ["OC0008", "C0036"]  # micro-behaviour
 
     def run(self):
-        indicators = (r".*\\System\\CurrentControlSet\\Control\\WMI\\Autologger\\EventLog-.*",)
+        indicators = (r".*\\System\\CurrentControlSet\\Control\\WMI\\Autologger\\EventLog-.*\\(Start|Enabled)$",)
 
         for indicator in indicators:
             match = self.check_write_key(pattern=indicator, regex=True)

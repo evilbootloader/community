@@ -108,7 +108,7 @@ class WindowsDefenderPowerShell(Signature):
         return ret
 
 
-class RemovesWindowsDefenderContextMenu(Signature):
+class RemovesWindowsDefenderContextMenu(SwitchedOff, Signature):
     name = "removes_windows_defender_contextmenu"
     description = "Attempts to remove Windows Defender from context menu"
     severity = 3
@@ -122,16 +122,20 @@ class RemovesWindowsDefenderContextMenu(Signature):
     mbcs += ["OC0008", "C0036"]  # micro-behaviour
 
     def run(self):
+        # HKEY_CLASSES_ROOT is a view of these, and no key of the kernel's
         indicators = (
-            r"HKEY_CLASSES_ROOT\\\*\\shellex\\ContextMenuHandlers\\EPP$",
-            r"HKEY_CLASSES_ROOT\\Directory\\shellex\\ContextMenuHandlers\\EPP$",
-            r"HKEY_CLASSES_ROOT\\Drive\\shellex\\ContextMenuHandlers\\EPP$",
+            r".*\\Software\\Classes\\\*\\shellex\\ContextMenuHandlers\\EPP",
+            r".*\\Software\\Classes\\Directory\\shellex\\ContextMenuHandlers\\EPP",
+            r".*\\Software\\Classes\\Drive\\shellex\\ContextMenuHandlers\\EPP",
         )
         pat = re.compile(r"\\shellex\\contextmenuhandlers\\epp")
 
         for indicator in indicators:
-            match = self.check_write_key(pattern=indicator, regex=True)
+            match = self.check_delete_key(pattern=indicator + r"(\\\(Default\))?$", regex=True) or self.check_write_key(
+                pattern=indicator + r"\\\(Default\)$", regex=True
+            )
             if match:
+                self.data.append({"regkey": match})
                 return True
 
         cmdlines = self.results.get("behavior", {}).get("summary", {}).get("executed_commands", [])
@@ -144,7 +148,7 @@ class RemovesWindowsDefenderContextMenu(Signature):
         return False
 
 
-class DisablesWindowsDefenderLogging(Signature):
+class DisablesWindowsDefenderLogging(SwitchedOff, Signature):
     name = "disables_windows_defender_logging"
     description = "Attempts to disable Windows Defender logging"
     severity = 3
@@ -158,12 +162,13 @@ class DisablesWindowsDefenderLogging(Signature):
     mbcs += ["OC0008", "C0036"]  # micro-behaviour
 
     def run(self):
-        indicators = (r".*\\System\\CurrentControlSet\\Control\\WMI\\Autologger\\Defender(Api|Audit)Logger",)
+        indicators = (r".*\\System\\CurrentControlSet\\Control\\WMI\\Autologger\\Defender(Api|Audit)Logger\\(.*\\)?(Start|Enabled)$",)
         pat = re.compile(r"\\system\\currentcontrolset\\control\\wmi\\autologger\\defender(api|audit)logger")
 
         for indicator in indicators:
             match = self.check_write_key(pattern=indicator, regex=True)
             if match:
+                self.data.append({"regkey": match})
                 return True
 
         cmdlines = self.results.get("behavior", {}).get("summary", {}).get("executed_commands", [])
@@ -190,9 +195,9 @@ class DisablesWindowsDefenderDISM(Signature):
     mbcs = ["OB0006", "E1112", "F0004"]
     mbcs += ["OC0008", "C0036"]  # micro-behaviour
 
-    def on_complete(self):
+    def run(self):
         indicators = [
-            ".*\/Disable-Feature.*\/FeatureName:Windows-Defender.*",
+            r"(?>.*?/Disable-Feature).*/FeatureName:\"?Windows-Defender",
         ]
 
         for indicator in indicators:

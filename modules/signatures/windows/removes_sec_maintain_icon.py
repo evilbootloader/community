@@ -14,9 +14,10 @@
 # along with this program.  If not, see <http://www.gnu.org/licenses/>.
 
 from lib.cuckoo.common.abstracts import Signature
+from modules.signatures.registry_utils import SwitchedOff
 
 
-class RemovesSecurityAndMaintenanceIcon(Signature):
+class RemovesSecurityAndMaintenanceIcon(SwitchedOff, Signature):
     name = "removes_security_maintenance_icon"
     description = "Removes Security and Maintenance icon from Start menu, Taskbar and notifications"
     severity = 2
@@ -30,7 +31,7 @@ class RemovesSecurityAndMaintenanceIcon(Signature):
 
     def run(self):
         indicators = [
-            r"HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Policies\\Explorer\\HideSCAHealth",
+            r".*\\Software\\(Wow6432Node\\)?Microsoft\\Windows\\CurrentVersion\\Policies\\Explorer\\HideSCAHealth",
         ]
 
         for indicator in indicators:

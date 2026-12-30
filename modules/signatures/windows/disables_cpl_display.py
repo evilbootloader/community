@@ -14,9 +14,10 @@
 # along with this program.  If not, see <http://www.gnu.org/licenses/>.
 
 from lib.cuckoo.common.abstracts import Signature
+from modules.signatures.registry_utils import SwitchedOff
 
 
-class DisablesCPLDisplay(Signature):
+class DisablesCPLDisplay(SwitchedOff, Signature):
     name = "disables_cpl_disable"
     description = "Disables displaying Control Panel"
     severity = 3
@@ -29,7 +30,7 @@ class DisablesCPLDisplay(Signature):
     mbcs += ["OC0008", "C0036"]  # micro-behaviour
 
     def run(self):
-        indicators = (r"HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Policies\\System\\NoDispCPL",)
+        indicators = (r".*\\Software\\(Wow6432Node\\)?Microsoft\\Windows\\CurrentVersion\\Policies\\System\\NoDispCPL",)
 
         for indicator in indicators:
             match = self.check_write_key(pattern=indicator, regex=True)

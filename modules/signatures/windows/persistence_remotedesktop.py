@@ -14,6 +14,7 @@
 # along with this program.  If not, see <http://www.gnu.org/licenses/>.
 
 from lib.cuckoo.common.abstracts import Signature
+from modules.signatures.registry_utils import SwitchedOff
 
 
 class PersistenceRDPRegistry(Signature):
@@ -46,7 +47,7 @@ class PersistenceRDPRegistry(Signature):
         return ret
 
 
-class PersistenceRDPShadowing(Signature):
+class PersistenceRDPShadowing(SwitchedOff, Signature):
     name = "persistence_rdp_shadowing"
     description = "Writes to the Terminal Server registry set, potentially for RDP shadowing and persistence."
     severity = 3
@@ -59,7 +60,7 @@ class PersistenceRDPShadowing(Signature):
 
     def run(self):
         ret = False
-        reg_indicators = (r".*\\SOFTWARE\\Policies\\Microsoft\\Windows NT\\Terminal Services$",)
+        reg_indicators = (r".*\\SOFTWARE\\Policies\\Microsoft\\Windows NT\\Terminal Services\\Shadow$",)
 
         for indicator in reg_indicators:
             match = self.check_write_key(pattern=indicator, regex=True)

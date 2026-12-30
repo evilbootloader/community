@@ -17,9 +17,13 @@ _LEAVES_ON = [(re.compile(key + r"\Z", re.S), on) for key, on in (
     (r".*\\tamperprotection", lambda n: n in (1, 5)),
     (r".*\\submitsamplesconsent", lambda n: n in (0, 1, 3)),
     (r".*\\auoptions", lambda n: n in (2, 3, 4, 5, 7)),
+    # 2 and 4 look into a session without asking its user
+    (r".*\\terminal services\\shadow", lambda n: n in (0, 1, 3)),
+    # The handler Defender has there
+    (r".*\\contextmenuhandlers\\epp\\\(default\)", lambda n: n == "{09a47860-11b0-4da5-afa5-26d86198a780}"),
     (r".*\\smartscreenenabled", lambda n: n in (1, "on", "warn", "prompt", "requireadmin", "block")),
     # 1 is off
-    (r".*\\([^\\]*(disable|override|nowarn)[^\\]*|noautoupdate|noprotectedmodebanner|ie9[^\\]*)", lambda n: n == 0),
+    (r".*\\([^\\]*(disable|override|nowarn)[^\\]*|(no|hide|ie9)[^\\]*|startmenulogoff|taskbarnopinnedlist)", lambda n: n == 0),
     # 0 is off
     (r".*\\(enable[^\\]*|warnon[^\\]*|[^\\]*etwenabled|donotallowexceptions|mpenablepus|puaprotection|spynetreporting|sfcscan|start)",
      lambda n: isinstance(n, int) and n != 0),

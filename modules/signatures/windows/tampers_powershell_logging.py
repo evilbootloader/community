@@ -14,9 +14,10 @@
 # along with this program.  If not, see <http://www.gnu.org/licenses/>.
 
 from lib.cuckoo.common.abstracts import Signature
+from modules.signatures.registry_utils import SwitchedOff
 
 
-class TampersPowerShellLogging(Signature):
+class TampersPowerShellLogging(SwitchedOff, Signature):
     name = "tampers_powershell_logging"
     description = "Tampers with PowerShell logging options"
     severity = 3
@@ -31,7 +32,7 @@ class TampersPowerShellLogging(Signature):
 
     def run(self):
         indicators = [
-            r"HKEY_LOCAL_MACHINE\\SOFTWARE\\(Wow6432Node\\)?Policies\\Microsoft\\Windows\\PowerShell\\.*",
+            r".*\\SOFTWARE\\(Wow6432Node\\)?Policies\\Microsoft\\Windows\\PowerShell\\(.*\\)?Enable(ScriptBlock|ScriptBlockInvocation|Module|Transcript)(Logging|ing)$",
         ]
 
         for indicator in indicators:

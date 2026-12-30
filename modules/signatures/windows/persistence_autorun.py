@@ -227,7 +227,7 @@ class PersistenceSafeBoot(Signature):
 
     def run(self):
         indicators = [
-            r".*\\System\\(CurrentControlSet|ControlSet001)\\Control\\SafeBoot\\Minimal\\.*",
+            r".*\\System\\(CurrentControlSet|ControlSet001)\\Control\\SafeBoot\\(Minimal|Network)\\.*",
         ]
 
         for indicator in indicators:

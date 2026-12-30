@@ -14,9 +14,10 @@
 # along with this program.  If not, see <http://www.gnu.org/licenses/>.
 
 from lib.cuckoo.common.abstracts import Signature
+from modules.signatures.registry_utils import SwitchedOff
 
 
-class RemovesNetworkingIcon(Signature):
+class RemovesNetworkingIcon(SwitchedOff, Signature):
     name = "removes_networking_icon"
     description = "Removes Networking icon from Start menu, Taskbar and notifications"
     severity = 2
@@ -30,7 +31,7 @@ class RemovesNetworkingIcon(Signature):
 
     def run(self):
         indicators = [
-            r"HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Policies\\Explorer\\HideSCANetwork",
+            r".*\\Software\\(Wow6432Node\\)?Microsoft\\Windows\\CurrentVersion\\Policies\\Explorer\\HideSCANetwork",
         ]
 
         for indicator in indicators:
