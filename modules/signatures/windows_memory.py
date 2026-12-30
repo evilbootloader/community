@@ -19,6 +19,9 @@ EXECUTABLE, WRITABLE_CODE = 0xF0, 0xC0
 # the engine's `status` of a call knows NTSTATUS, and of these nothing
 FALSE_FAILS = frozenset(("ReadProcessMemory", "WriteProcessMemory", "VirtualFree", "VirtualFreeEx", "VirtualProtect", "VirtualProtectEx"))
 NULL_FAILS = frozenset(("VirtualAlloc", "VirtualAllocEx", "CreateThread", "CreateRemoteThread", "CreateRemoteThreadEx"))
+# The newer forms of some calls, which VirtualAlloc2 and MapViewOfFile3 end in: the same to a signature
+NEWER = {name + "Ex": name for name in ("NtAllocateVirtualMemory", "NtCreateSection", "NtMapViewOfSection", "NtReadVirtualMemory",
+                                        "NtUnmapViewOfSection")}
 WRITES = frozenset(("NtWriteVirtualMemory", "NtWow64WriteVirtualMemory64", "WriteProcessMemory"))
 # Those that start sandboxed processes of their own program and write into
 # them before they run: the policy, and hooks of ntdll
@@ -34,6 +37,16 @@ def number(value):
         return int(value, 0) if isinstance(value, str) else None if value is None else int(value)
     except ValueError:
         return None
+
+
+def api_of(call):
+    """The call's name, of a newer form the older one."""
+    return NEWER.get(call["api"], call["api"])
+
+
+def either_form(names):
+    """`names` with the newer forms of those that have one, for a filter."""
+    return set(names) | {newer for newer, older in NEWER.items() if older in names}
 
 
 def argument(sig, call, *names):
@@ -263,13 +276,11 @@ class UnbackedMemory:
 
     KNOWN GAPS: what the sample makes in a process that ran before it did
     (explorer.exe): the signatures get the calls of one process after
-    another's, in the order they began. NtAllocateVirtualMemoryEx and
-    NtMapViewOfSectionEx (VirtualAlloc2, MapViewOfFile3), which are not
-    hooked. A section opened by its name."""
+    another's, in the order they began. A section opened by its name."""
 
     ALLOCATIONS = frozenset(("NtAllocateVirtualMemory", "VirtualAlloc", "VirtualAllocEx", "VirtualAllocExNuma"))
-    MEMORY_ONLY = ALLOCATIONS | {"NtFreeVirtualMemory", "NtCreateSection", "NtOpenSection", "NtMapViewOfSection", "NtUnmapViewOfSection",
-                                 "DllLoadNotification"}
+    MEMORY_ONLY = frozenset(either_form(ALLOCATIONS | {"NtFreeVirtualMemory", "NtCreateSection", "NtOpenSection", "NtMapViewOfSection",
+                                                       "NtUnmapViewOfSection", "DllLoadNotification"}))
     CALLS = MEMORY_ONLY | {"NtProtectVirtualMemory"}
     JITS = frozenset(("clr.dll", "clrjit.dll", "coreclr.dll", "mscorwks.dll", "jvm.dll"))
     MODULE = 0x4000000      # more than any of them, and than any of Windows' DLLs, takes
@@ -291,7 +302,7 @@ class UnbackedMemory:
 
     def follow(self, sig, call, process):
         """True for a call that says nothing but this."""
-        api = call["api"]
+        api = api_of(call)
         if call is self.call:
             return api in self.MEMORY_ONLY
         self.call = call

@@ -15,7 +15,7 @@
 
 from lib.cuckoo.common.abstracts import Signature
 
-from modules.signatures.windows_memory import argument, done, instance, named, target_of
+from modules.signatures.windows_memory import api_of, argument, done, either_form, instance, named, target_of
 
 
 class SectionMappingInjection(Signature):
@@ -29,7 +29,7 @@ class SectionMappingInjection(Signature):
     evented = True
     ttps = ["T1055"]
 
-    filter_apinames = {"NtMapViewOfSection", "NtCreateSection", "NtOpenSection"}
+    filter_apinames = either_form({"NtMapViewOfSection", "NtCreateSection", "NtOpenSection"})
 
     def __init__(self, *args, **kwargs):
         Signature.__init__(self, *args, **kwargs)
@@ -43,7 +43,7 @@ class SectionMappingInjection(Signature):
             return
         # A handle's number is of this process alone, and of one section until it is given out again
         section = instance(process), section_handle & ~3
-        if call["api"] != "NtMapViewOfSection":
+        if api_of(call) != "NtMapViewOfSection":
             self.mapped_sections.pop(section, None)
             return
 

@@ -15,7 +15,7 @@
 
 from lib.cuckoo.common.abstracts import Signature
 
-from modules.signatures.windows_memory import CRASH_REPORTERS, done, instance, named, target_of
+from modules.signatures.windows_memory import CRASH_REPORTERS, done, either_form, instance, named, target_of
 
 
 class ReadsMemoryRemoteProcess(Signature):
@@ -27,7 +27,7 @@ class ReadsMemoryRemoteProcess(Signature):
     minimum = "1.3"
     evented = True
 
-    filter_apinames = set(["ReadProcessMemory", "NtReadVirtualMemory"])
+    filter_apinames = either_form(["ReadProcessMemory", "NtReadVirtualMemory"])
 
     def __init__(self, *args, **kwargs):
         Signature.__init__(self, *args, **kwargs)

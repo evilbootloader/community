@@ -15,7 +15,7 @@
 
 from lib.cuckoo.common.abstracts import Signature
 
-from modules.signatures.windows_memory import CRASH_REPORTERS, WRITES, Creations, done, instance, mark, named, number, target_of
+from modules.signatures.windows_memory import CRASH_REPORTERS, WRITES, Creations, done, either_form, instance, mark, named, number, target_of
 
 
 class ThreadManipulationRemoteProcess(Signature):
@@ -29,7 +29,7 @@ class ThreadManipulationRemoteProcess(Signature):
     ttps = ["T1055"]  # MITRE v6,7,8
 
     # What changes a process before a thread of it is let run
-    CHANGES = WRITES | {"NtMapViewOfSection", "NtUnmapViewOfSection", "NtSetContextThread"}
+    CHANGES = WRITES | either_form({"NtMapViewOfSection", "NtUnmapViewOfSection", "NtSetContextThread"})
     filter_apinames = {"NtResumeThread"} | CHANGES | Creations.CALLS
 
     def __init__(self, *args, **kwargs):

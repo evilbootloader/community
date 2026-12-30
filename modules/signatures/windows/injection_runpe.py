@@ -14,7 +14,7 @@
 
 from lib.cuckoo.common.abstracts import Signature
 
-from modules.signatures.windows_memory import WRITES, Creations, mark, named
+from modules.signatures.windows_memory import WRITES, Creations, api_of, either_form, mark, named
 
 
 class InjectionRUNPE(Signature):
@@ -30,8 +30,8 @@ class InjectionRUNPE(Signature):
 
     # The calls on another process that the steps are made of, and on a thread of it
     ON_THREAD = {"NtGetContextThread", "NtSetContextThread", "NtResumeThread"}
-    filter_apinames = Creations.CALLS | WRITES | ON_THREAD | {
-        "NtUnmapViewOfSection", "NtAllocateVirtualMemory", "NtMapViewOfSection", "NtResumeProcess"}
+    filter_apinames = Creations.CALLS | WRITES | ON_THREAD | either_form({
+        "NtUnmapViewOfSection", "NtAllocateVirtualMemory", "NtMapViewOfSection", "NtResumeProcess"})
 
     def __init__(self, *args, **kwargs):
         Signature.__init__(self, *args, **kwargs)
@@ -57,7 +57,7 @@ class InjectionRUNPE(Signature):
         return any(self._step(*entry) for entry in self.creations.rest())
 
     def _step(self, process, target, tid, call, where):
-        api, child = call["api"], target in self.creations.children
+        api, child = api_of(call), target in self.creations.children
         if not self.creations.children or not child and isinstance(target, int):
             return
         if api in ("NtUnmapViewOfSection", "NtAllocateVirtualMemory", "NtGetContextThread") and self.sequence == 0:

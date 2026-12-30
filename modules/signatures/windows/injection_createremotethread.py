@@ -15,7 +15,7 @@
 
 from lib.cuckoo.common.abstracts import Signature
 
-from modules.signatures.windows_memory import WRITES, Creations, mark, named
+from modules.signatures.windows_memory import WRITES, Creations, api_of, either_form, mark, named
 
 
 class InjectionCRT(Signature):
@@ -34,7 +34,7 @@ class InjectionCRT(Signature):
     ON_THREAD = {"NtQueueApcThread", "NtQueueApcThreadEx", "NtQueueApcThreadEx2"}
     THREADS = {"CreateRemoteThread", "CreateRemoteThreadEx", "NtCreateThread", "NtCreateThreadEx"}
     ALLOCATIONS = {"VirtualAllocEx", "VirtualAllocExNuma", "NtAllocateVirtualMemory"}
-    filter_apinames = Creations.CALLS | WRITES | ALLOCATIONS | THREADS | ON_THREAD | {"NtMapViewOfSection"}
+    filter_apinames = Creations.CALLS | WRITES | THREADS | ON_THREAD | either_form(ALLOCATIONS | {"NtMapViewOfSection"})
 
     def __init__(self, *args, **kwargs):
         Signature.__init__(self, *args, **kwargs)
@@ -57,7 +57,7 @@ class InjectionCRT(Signature):
         return any(self._step(*entry) for entry in self.creations.rest())
 
     def _step(self, process, target, tid, call, where):
-        api = call["api"]
+        api = api_of(call)
         if api == "NtMapViewOfSection" and self.sequence == 0:
             self.sequence = 2
         elif api in self.ALLOCATIONS and self.sequence == 0:
