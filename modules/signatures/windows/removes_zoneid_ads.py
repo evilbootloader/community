@@ -21,7 +21,7 @@ class RemovesZoneIdADS(Signature):
     filter_apinames = set(["DeleteFileA", "DeleteFileW"])
 
     def on_call(self, call, process):
-        if call["api"].startswith("DeleteFile") and self.get_argument(call, "FileName").endswith(":Zone.Identifier"):
+        if (self.get_argument(call, "FileName") or "").lower().endswith((":zone.identifier", ":zone.identifier:$data")):
             self.data.append({"file": self.get_argument(call, "FileName")})
             if self.pid:
                 self.mark_call()

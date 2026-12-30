@@ -17,6 +17,12 @@ from lib.cuckoo.common.abstracts import Signature
 
 from modules.signatures.utils import re
 
+# The lines of a mark of the web. Two long addresses fit
+ZONE_LINE = re.compile(
+    r"\s*($|\[ZoneTransfer\]|(ZoneId|ReferrerUrl|HostUrl|HostIpAddress|AppZoneId|AppDefinedZoneId|LastWriterPackageFamilyName)\s*=)", re.I
+)
+MAX_ZONE = 8192
+
 
 class ADS(Signature):
     name = "persistence_ads"
@@ -29,6 +35,26 @@ class ADS(Signature):
     ttps += ["T1564", "T1564.004"]  # MITRE v7,8
     ttps += ["U0501"]  # Unprotect
     mbcs = ["OB0012"]
+    evented = True
+
+    filter_apinames = set(["NtWriteFile"])
+
+    def __init__(self, *args, **kwargs):
+        Signature.__init__(self, *args, **kwargs)
+        # Streams of the names that are left out below, with something else in them than what Windows keeps there
+        self.stored = set()
+
+    def on_call(self, call, process):
+        name = (self.get_argument(call, "HandleName") or "").lower()
+        if name.endswith((":zone.identifier", ":zone.identifier:$data")):
+            text = (self.get_argument(call, "Buffer") or "")[:MAX_ZONE]
+            if (self.get_raw_argument(call, "Length") or 0) > MAX_ZONE or not all(ZONE_LINE.match(line) for line in text.splitlines()):
+                self.stored.add(name)
+        elif name.endswith(":favicon"):
+            self.stored.add(name)
+
+    def on_complete(self):
+        return self.run()
 
     def run(self):
         result = False
@@ -39,9 +65,9 @@ class ADS(Signature):
             if ":" in file_path.split("\\")[-1]:
                 if not file_path.lower().startswith(r"c:\\dosdevices\\") and not file_path[-1] == ":":
                     # we have a different signature to deal with removal of Zone.Identifier
-                    if (
+                    if file_path.lower() in self.stored or (
                         not file_path.startswith("\\??\\http://")
-                        and not file_path.endswith(":Zone.Identifier")
+                        and not file_path.lower().endswith((":zone.identifier", ":zone.identifier:$data"))
                         and not re.match(
                             r"^[A-Z]?:\\(Users|Documents and Settings)\\[^\\]+\\Favorites\\Links\\Suggested Sites\.url:favicon$",
                             file_path,

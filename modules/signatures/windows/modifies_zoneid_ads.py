@@ -15,6 +15,8 @@
 
 from lib.cuckoo.common.abstracts import Signature
 
+from modules.signatures.utils import re
+
 
 class ZoneID(Signature):
     name = "modify_zoneid_ads"
@@ -27,25 +29,14 @@ class ZoneID(Signature):
     ttps = ["T1070", "T1096"]
     evented = True
 
-    filter_apinames = "NtCreateFile", "NtWriteFile"
-
-    def __init__(self, *args, **kwargs):
-        Signature.__init__(self, *args, **kwargs)
-        self.zone_handle = None
+    filter_apinames = set(["NtWriteFile"])
 
     def on_call(self, call, _):
-        if call["api"] == "NtCreateFile":
-            file_path = self.get_argument(call, "filepath")
-            if not file_path:
-                return False
-            else:
-                file_path = file_path.lower()
-            if file_path.endswith(":zone.identifier"):
-                self.zone_handle = self.get_argument(call, "file_handle")
-
-        if call["api"] == "NtWriteFile" and self.zone_handle:
-            buf = self.get_argument(call, "buffer").lower()
-            if "[zonetransfer]" in buf and "zoneid" in buf:
+        file_path = self.get_argument(call, "HandleName") or ""
+        if file_path.lower().endswith((":zone.identifier", ":zone.identifier:$data")):
+            # 3 and 4 are the internet and what is not trusted: what a browser writes there, and what the warning comes from
+            if re.search(r"zoneid\s*=\s*[0-2]\b", self.get_argument(call, "Buffer") or "", re.I):
+                self.data.append({"file": file_path})
                 if self.pid:
                     self.mark_call()
                 return True
