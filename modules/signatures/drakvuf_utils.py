@@ -148,6 +148,7 @@ CLONE_NEWNS, CLONE_NEWCGROUP, CLONE_NEWUTS = 0x00020000, 0x02000000, 0x04000000
 CLONE_NEWIPC, CLONE_NEWUSER, CLONE_NEWPID, CLONE_NEWNET = 0x08000000, 0x10000000, 0x20000000, 0x40000000
 MS_REMOUNT, MS_BIND, MS_MOVE = 0x20, 0x1000, 0x2000
 MS_PROPAGATION = 0x20000 | 0x40000 | 0x80000 | 0x100000     # UNBINDABLE, PRIVATE, SLAVE, SHARED
+MS_MGC_VAL, MS_MGC_MSK = 0xC0ED0000, 0xFFFF0000             # what mount(8) once had to put in the upper half: no flags
 
 SIGNALS = {1: "SIGHUP", 2: "SIGINT", 9: "SIGKILL", 15: "SIGTERM", 19: "SIGSTOP", 5: "SIGTRAP"}
 
@@ -960,14 +961,27 @@ _PYTHON_MANAGERS = frozenset(("unattended-upgrade", "unattended-upgrades", "yum"
 _PYTHON_VARIABLES = ("PYTHONPATH", "PYTHONHOME", "PYTHONUSERBASE")
 _PYTHON_CODE = re.compile(r"\.(?:py|pyc|pth|zip|egg)$")
 _PACKAGE_FILE = re.compile(r"\.(?:deb|rpm|apk|snap|flatpak(?:ref)?|pkg\.tar(?:\.\w+)?)$")
-# What says where a package manager gets its packages, and whom it believes
-_PACKAGE_SOURCES = re.compile(r"^/etc/(?:apt|dpkg|yum|yum\.repos\.d|dnf|zypp|pacman\.d|apk|flatpak)/|^/etc/(?:pacman|yum)\.conf$|"
-                              r"^/usr/share/keyrings/|^/var/cache/(?:apt/archives|dnf|yum|pacman)/|^/var/lib/apt/lists/|"
-                              r"^/etc/ld\.so\.(?:preload|conf)(?:$|\.d/)")
+# What says where a package manager gets its packages, and whom it believes: files, and directories with all in them
+_SOURCE_PLACES = (
+    "/etc/apt", "/etc/dpkg", "/etc/yum", "/etc/yum.conf", "/etc/yum.repos.d", "/etc/dnf", "/etc/zypp", "/etc/pacman.conf",
+    "/etc/pacman.d", "/etc/apk", "/etc/flatpak", "/usr/share/keyrings", "/var/cache/apt/archives", "/var/cache/dnf",
+    "/var/cache/yum", "/var/cache/pacman", "/var/lib/apt/lists", "/etc/ld.so.preload", "/etc/ld.so.conf", "/etc/ld.so.conf.d")
+_PACKAGE_SOURCES = re.compile("^(?:{})(?:/|$)".format("|".join(map(re.escape, _SOURCE_PLACES))))
 # What makes dpkg and rpm take their words for files; `dpkg --configure foo` and `rpm -e foo` name packages
 _TAKES_FILES = re.compile(r"^(?:--(?:install|unpack|record-avail|update-avail|merge-avail|upgrade|freshen|reinstall|import|recursive)"
                           r"|-[a-zA-Z]*[iUFAR][a-zA-Z]*)$")
+# Where every run writes, its locks and what it downloaded: after one with a package of the sample's the next is no other for that
+_BOOKS = ("/var/cache/", "/var/lib/")
+# Two names of one file that no record of a trace tells of: a system's /bin was a link to usr/bin before it, and a mount
+# point stays as it was given (linux_paths looks up the names of files)
+_MERGED = re.compile(r"^/(?=(?:s?bin|lib(?:32|64|x32)?)(?:/|$))")
+_PROC_ROOT = re.compile(r"^/proc/(?:self|thread-self|[0-9]+)/root(?=/|$)")
 _PTRACE_WRITES = frozenset(("PTRACE_POKETEXT", "PTRACE_POKEDATA", "PTRACE_POKEUSER", "PTRACE_SETREGS", "PTRACE_SETREGSET"))
+
+
+def _one_name(path):
+    """The name Programs has a file under."""
+    return _MERGED.sub("/usr/", "/" + path.lstrip("/")) if path.startswith("/") else path
 
 
 class ManagerRun:
@@ -1018,7 +1032,7 @@ class Programs:
         self.born = {}          # (number a clone returned, its caller's seqid) -> [what each child began with]
         self.runs = []
         self.writers = {}       # path -> {the writer's ManagerRun, None for the sample itself}
-        self.mounts = {}        # mount point -> the same
+        self.trees = {}         # what a rename, a link or a mount put there whole -> the same: what is in it has no writer of its own
         self.taken = set()      # pids with code of the sample's in them: another process wrote it there, or it was loaded
         self.exec_by_manager = False    # of the exec fed last: a package manager starting one
 
@@ -1063,29 +1077,38 @@ class Programs:
         elif service in MMAP_SERVICES:
             if (state[1] is not None or state[0] in PROCESS_TOOLS) and (mask_bits(arg(call, "prot")) or 0) & PROT_EXEC:
                 self._loads(pid, state[1], path_of(call) or _clean(arg(call, "FileName")))
-        elif state[1] is not None:      # a package manager's own files and mounts
-            if state[0] in _PYTHON_MANAGERS and service in OPEN_SERVICES and ok(call) and _PYTHON_CODE.search(path_of(call) or ""):
-                self._loads(pid, state[1], path_of(call))
         elif service in ("ptrace", "__x64_sys_ptrace", "process_vm_writev"):
             target = to_int(arg(call, "TargetPID", "pid"))
-            if target not in (None, pid) and (service == "process_vm_writev"
-                                              or str(arg(call, "Type", "request") or "") in _PTRACE_WRITES):
+            if state[1] is None and target not in (None, pid) and (
+                    service == "process_vm_writev" or str(arg(call, "Type", "request") or "") in _PTRACE_WRITES):
                 self.taken.add(target)
         elif service in ("mount", "move_mount"):
-            target = _clean(arg(call, "target", "to_pathname", "dir_name"))
-            flags = to_int(arg(call, "mountflags", "flags")) or 0
-            if target and ok(call) and not (service == "mount" and flags & (MS_REMOUNT | MS_PROPAGATION)):
-                self.mounts.setdefault(resolve(target, call.get("cwd")).rstrip("/"), set()).add(state[2])
+            # move_mount goes to a descriptor alone too: `cwd` is that one's path then
+            target = _clean(arg(call, "target", "to_path")) or ("." if service == "move_mount" else None)
+            flags = to_int(arg(call, "mountflags")) or 0
+            if flags & MS_MGC_MSK == MS_MGC_VAL:
+                flags &= ~MS_MGC_MSK
+            if target and ok(call) and not flags & MS_REMOUNT and (flags & MS_BIND or not flags & MS_PROPAGATION):
+                point = _one_name(_PROC_ROOT.sub("", resolve(target, call.get("cwd"))).rstrip("/"))
+                self.trees.setdefault(point, set()).add(state[2])
         else:
-            for path, _ in written_paths(call):
+            if state[0] in _PYTHON_MANAGERS and state[1] is not None and service in OPEN_SERVICES and ok(call) \
+                    and _PYTHON_CODE.search(path_of(call) or ""):
+                self._loads(pid, state[1], path_of(call))
+            for path, how in written_paths(call):
+                path = _one_name(path)
+                if state[2] is not None and path.startswith(_BOOKS):
+                    continue
                 self.writers.setdefault(path, set()).add(state[2])
+                if how in ("rename-to", "link"):
+                    self.trees.setdefault(path, set()).add(state[2])
 
     def _exec(self, call, pid, state):
         info = exec_info(call)
         _, now, under, seqid = state
         cwd = info["cwd"]
         for _, destination in moved_files(info):        # see FileLineage
-            self.writers.setdefault(resolve(destination, cwd), set()).add(under)
+            self.writers.setdefault(_one_name(resolve(destination, cwd)), set()).add(under)
         program = self._program(info, _clean(arg(call, "ImagePathName")))
         manager = program in PACKAGE_MANAGERS
         self.exec_by_manager = manager and now is not None
@@ -1096,7 +1119,7 @@ class Programs:
                 self.runs.append(run)
             if len(run.commands) < 8:
                 run.commands.append(info["cmdline"][:300])
-            run.images.update(p for p in (info["image"], info["filename"]) if p.startswith("/"))
+            run.images.update(_one_name(p) for p in (info["image"], info["filename"]) if p.startswith("/"))
             run.words |= self._files_given(info, program, cwd)
             self.state[pid] = (program, run, run, seqid)
         else:
@@ -1107,7 +1130,7 @@ class Programs:
         if path and (not _SYSTEM_PLACES.match(path) or self._samples(path)):
             self.taken.add(pid)
         elif path and run is not None:
-            run.loaded.add(path)
+            run.loaded.add(_one_name(path))
 
     def _program(self, info, image):
         """The name of the system's program an exec runs, None for another."""
@@ -1139,15 +1162,18 @@ class Programs:
         return interpreter_name(image)
 
     def _samples(self, path):
-        """The sample is known, so far, to have written the file or mounted
-        something over it: its writer came before in the process tree."""
-        return None in self.writers.get(path, ()) or any(None in self.mounts[point] for point in self._mounted(path))
+        """The sample is known, so far, to have written the file, or to have
+        put it there with a directory above it: its writer came before in the
+        process tree."""
+        path = _one_name(path)
+        return None in self.writers.get(path, ()) or any(None in self.trees[tree] for tree in self._above(path))
 
-    def _mounted(self, path):
-        if not self.mounts:
+    def _above(self, path):
+        """The trees the file is in, itself among them."""
+        if not self.trees:
             return []
         parts = path.split("/")
-        return [p for p in ("/".join(parts[:i]) for i in range(1, len(parts) + 1)) if p in self.mounts]
+        return [p for p in ("/".join(parts[:i]) for i in range(1, len(parts) + 1)) if p in self.trees]
 
     @staticmethod
     def _files_given(info, program, cwd):
@@ -1162,7 +1188,7 @@ class Programs:
         for word in words:
             word = word.rsplit("=", 1)[-1]
             if "/" in word or _PACKAGE_FILE.search(word) or word and any_word:
-                out.add(resolve(word, cwd))
+                out.add(_one_name(resolve(word, cwd)))
         return out - {"/", "."}
 
     # -- at the end ----------------------------------------------------------------
@@ -1171,32 +1197,45 @@ class Programs:
         """{ManagerRun: why its work is the sample's}. A run's own packages may
         change its sources and its programs (a vendor's postinst does), and
         that makes the NEXT run the sample's only if this one was."""
-        paths = sorted(self.writers)
-        sources = [p for p in paths if _PACKAGE_SOURCES.match(p)]
+        paths = sorted(self.writers.keys() | self.trees.keys())
+        # A tree above a source brings another in its place
+        sources = [p for p in paths if _PACKAGE_SOURCES.match(p)
+                   or p in self.trees and any(source.startswith(p + "/") for source in _SOURCE_PLACES)]
         why = {}
 
-        def the_samples(writers, run):
-            return any(w is None or w is not run and w in why for w in writers)
+        def put(path, run):
+            """How what is at the very `path` is the sample's: it put it there,
+            or a run did that is its own, and then why that one is."""
+            writers, tree = self.writers.get(path, ()), self.trees.get(path, ())
+            if None in writers:
+                return "it wrote " + path
+            if None in tree:
+                return "it mounted something on " + (path or "/")
+            its = [w for w in {*writers, *tree} if w is not run and w in why]
+            return why[min(its, key=self.runs.index)] if its else None
+
+        def put_file(path, run):
+            return put(path, run) or next(filter(None, (put(tree, run) for tree in self._above(path))), None)
 
         def reason(run):
             for image in sorted(run.images):
-                if the_samples(self.writers.get(image, ()), run) or any(
-                        the_samples(self.mounts[point], run) for point in self._mounted(image)):
+                if put_file(image, run):
                     return "it replaced the program " + image
-            for path in sorted(run.loaded):
-                if the_samples(self.writers.get(path, ()), run):
-                    return "it wrote " + path
+            for path in sorted(run.loaded | run.words):
+                how = put_file(path, run)
+                if how:
+                    return how
             for word in sorted(run.words):
-                if the_samples(self.writers.get(word, ()), run):
-                    return "it wrote " + word
                 for path in paths[bisect.bisect_left(paths, word + "/"):]:
                     if not path.startswith(word + "/"):
                         break
-                    if the_samples(self.writers[path], run):
-                        return "it wrote " + path
+                    how = put(path, run)
+                    if how:
+                        return how
             for path in sources:
-                if the_samples(self.writers[path], run):
-                    return "it wrote " + path
+                how = put(path, run)
+                if how:
+                    return how
             return "it was started by one of those" if run.parent in why else None
 
         found = True
