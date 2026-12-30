@@ -33,7 +33,7 @@ class CryptGenKey(Signature):
         self.process_safelist = ["powershell.exe", "winword.exe", "powerpnt.exe", "excel.exe"]
 
     def on_call(self, _, process):
-        if process["process_name"] in self.process_safelist:
+        if self.is_installed_program(process, self.process_safelist):
             return False
         if self.pid:
             self.mark_call()

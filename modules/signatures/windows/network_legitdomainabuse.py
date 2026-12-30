@@ -16,6 +16,12 @@
 from lib.cuckoo.common.abstracts import Signature
 
 
+def is_below(host, domains):
+    """Whether `host` is one of `domains` or below it, by whole labels: t.me is not in microsoft.media."""
+    name = "." + (host or "").lower().partition(":")[0].rstrip(".")
+    return any(name.endswith("." + domain.lstrip(".")) for domain in domains)
+
+
 class LegitDomainAbuse(Signature):
     name = "legitimate_domain_abuse"
     description = "Connection to a legitimate domain from an unexpected process"
@@ -90,7 +96,8 @@ class LegitDomainAbuse(Signature):
             "notion.site",
             "ngrok.io",
             "onedrive.live.com",
-            "pastebin.",
+            "pastebin.com",
+            "pastebin.pl",
             "paste.ee",
             "pastetext.net",
             "pastes.io",
@@ -107,23 +114,18 @@ class LegitDomainAbuse(Signature):
         ]
 
     def on_call(self, call, process):
+        if self.is_installed_program(process, self.ignoreprocs):
+            return None
+
         if call["api"] == "GetAddrInfoExW":
-            pname = process["process_name"]
-            if pname.lower() not in self.ignoreprocs:
-                server = self.get_argument(call, "Name")
-                for domain in self.legitdomains:
-                    if domain in server:
-                        self.mark_call()
-                        self.ret = True
+            if is_below(self.get_argument(call, "Name"), self.legitdomains):
+                self.mark_call()
+                self.ret = True
 
         if call["api"].startswith("InternetConnect") or call["api"] == "WinHttpConnect":
-            pname = process["process_name"]
-            if pname.lower() not in self.ignoreprocs:
-                server = self.get_argument(call, "ServerName")
-                for domain in self.legitdomains:
-                    if domain in server:
-                        self.mark_call()
-                        self.ret = True
+            if is_below(self.get_argument(call, "ServerName"), self.legitdomains):
+                self.mark_call()
+                self.ret = True
 
         if call["api"] == "UrlDownloadToFile":
             pname = process["process_name"]

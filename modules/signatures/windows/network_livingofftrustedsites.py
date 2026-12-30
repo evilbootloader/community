@@ -15,6 +15,8 @@
 
 from lib.cuckoo.common.abstracts import Signature
 
+from modules.signatures.windows.network_legitdomainabuse import is_below
+
 
 class SuspiciousCommsTrustedSites(Signature):
     name = "suspicious_communication_trusted_site"
@@ -71,7 +73,8 @@ class SuspiciousCommsTrustedSites(Signature):
             "notion.so",
             "onedrive.live.com",
             "paste.ee",
-            "pastebin.",
+            "pastebin.com",
+            "pastebin.pl",
             "pastetext.net",
             "slack-files.com",
             "slack.com",
@@ -86,24 +89,19 @@ class SuspiciousCommsTrustedSites(Signature):
         ]
 
     def on_call(self, call, process):
-        pname = process["process_name"].lower()
-        if pname in self.ignoreprocs:
+        if self.is_installed_program(process, self.ignoreprocs):
             return
 
         if call["api"].startswith("GetAddrInfoEx"):
-            servername = self.get_argument(call, "Name")
-            for lotdomain in self.lotsdomains:
-                if lotdomain in servername:
-                    self.mark_call()
-                    self.ret = True
+            if is_below(self.get_argument(call, "Name"), self.lotsdomains):
+                self.mark_call()
+                self.ret = True
 
         if call["api"].startswith("WinHttpConnect"):
-            servername = self.get_argument(call, "ServerName")
-            for lotdomain in self.lotsdomains:
-                if lotdomain in servername:
-                    self.mark_call()
-                    self.ret = True
-                    self.currenthandle = str(call["return"])
+            if is_below(self.get_argument(call, "ServerName"), self.lotsdomains):
+                self.mark_call()
+                self.ret = True
+                self.currenthandle = str(call["return"])
 
         if call["api"] == "WinHttpOpenRequest":
             if self.currenthandle and self.currenthandle != "0x00000000":
