@@ -167,8 +167,10 @@ class AntiVmArtifacts(PathSignature):
 
 
 class AntiVmCpuid(KernelSignature):
-    """CPUID leaves 0x40000000-0x400000ff are the hypervisor's (its vendor
-    string, its features). cpuidmon records each executed CPUID."""
+    """CPUID leaves from 0x40000000 are the hypervisor's (its vendor string,
+    its features), its own at 0x40000100 or a later block where Hyper-V's
+    come first: who looks for them goes on to 0x40010000. cpuidmon records
+    each executed CPUID."""
 
     name = "linux_antivm_cpuid"
     description = "Queries the hypervisor's CPUID leaves"
@@ -179,7 +181,7 @@ class AntiVmCpuid(KernelSignature):
 
     def on_call(self, call, process):
         leaf = u32(arg(call, "Leaf"))
-        if leaf is not None and 0x40000000 <= leaf <= 0x400000FF:
+        if leaf is not None and 0x40000000 <= leaf <= 0x400100FF:
             self.hit({"leaf": hex(leaf), "process": label(process)})
         return None
 

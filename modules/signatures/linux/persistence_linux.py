@@ -457,6 +457,7 @@ class ImmutableAttribute(KernelSignature):
     ttps = ["T1222", "T1222.002"]
     filter_apinames = FdTable.APIS | {"ioctl", "do_execveat_common"}
     _COMMANDS = compile_all((r"chattr\s+(?:-\S+\s+)*[+=-]\S*[ia]",))
+    _FSSETXATTR = 0x401C5820    # FS_IOC_FSSETXATTR: the same attributes, and a project's number
 
     def __init__(self, *args, **kwargs):
         KernelSignature.__init__(self, *args, **kwargs)
@@ -470,7 +471,8 @@ class ImmutableAttribute(KernelSignature):
             if any_match(self._COMMANDS, info["cmdline"]):
                 self.hit({"command": info["cmdline"], "process": label(process)})
             return None
-        if name(call) != "ioctl" or not ok(call) or u32(arg(call, "request")) not in FS_IOC_SETFLAGS:
+        request = u32(arg(call, "request"))
+        if name(call) != "ioctl" or not ok(call) or request not in FS_IOC_SETFLAGS and request != self._FSSETXATTR:
             return None
         entry = self.fds.get(pid, arg(call, "fd")) or {}
         self.hit({"file": entry.get("path") or arg(call, "FileName") or "fd " + str(arg(call, "fd")),

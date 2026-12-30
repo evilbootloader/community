@@ -761,7 +761,7 @@ class WatchdogTampering(KernelSignature):
     categories = ["stealth", "bot"]
     ttps = ["T1562"]
     filter_apinames = FdTable.APIS | {"ioctl", "write"}
-    _DEVICES = compile_all((r"^/dev/(?:watchdog\d*|misc/watchdog|FTWDT101_watchdog|FTWDT101\\ watchdog)$",))
+    _DEVICES = compile_all((r"^/dev/(?:watchdog\d*|misc/watchdog|FTWDT101_watchdog|FTWDT101\\? watchdog)$",))
 
     def __init__(self, *args, **kwargs):
         KernelSignature.__init__(self, *args, **kwargs)
