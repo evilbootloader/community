@@ -348,28 +348,26 @@ class AltersWindowsUtility(Signature):
             "netsh.exe",
             "nslookup.exe",
             "powershell.exe",
-            "regsrv32.exe",
+            "regsvr32.exe",
             "sc.exe",
             "schtasks.exe",
             "systeminfo.exe",
             "tasklist.exe",
             "vssadmin.exe",
-            "wevutil.exe",
+            "wevtutil.exe",
             "wmic.exe",
             "wscript.exe",
         ]
 
     def on_call(self, call, process):
-        self.ret = False
-        origfile = self.get_argument(call, "ExistingFileName")
-        destfile = self.get_argument(call, "NewFileName")
-        for utility in self.utilities:
-            lower = origfile.lower()
-            if lower.endswith(utility):
-                self.ret = True
-                self.data.append({"utility": "source file %s destination file %s" % (origfile, destfile)})
-                if self.pid:
-                    self.mark_call()
+        origfile = self.get_argument(call, "ExistingFileName") or ""
+        destfile = self.get_argument(call, "NewFileName") or ""
+        # (the whole name: dotnet.exe is not net.exe)
+        if origfile.lower().rpartition("\\")[2] in self.utilities:
+            self.ret = True
+            self.data.append({"utility": "source file %s destination file %s" % (origfile, destfile)})
+            if self.pid:
+                self.mark_call()
 
     def on_complete(self):
         return self.ret
@@ -428,16 +426,14 @@ class OverwritesAccessibilityUtility(Signature):
         ]
 
     def on_call(self, call, process):
-        self.ret = False
-        origfile = self.get_argument(call, "ExistingFileName")
-        destfile = self.get_argument(call, "NewFileName")
-        for utility in self.utilities:
-            lower = destfile.lower()
-            if lower.endswith(utility):
-                self.ret = True
-                self.data.append({"utility": "source file %s destination file %s" % (origfile, destfile)})
-                if self.pid:
-                    self.mark_call()
+        origfile = self.get_argument(call, "ExistingFileName") or ""
+        destfile = self.get_argument(call, "NewFileName") or ""
+        # (the whole name: dotnet.exe is not net.exe)
+        if destfile.lower().rpartition("\\")[2] in self.utilities:
+            self.ret = True
+            self.data.append({"utility": "source file %s destination file %s" % (origfile, destfile)})
+            if self.pid:
+                self.mark_call()
 
     def on_complete(self):
         return self.ret
