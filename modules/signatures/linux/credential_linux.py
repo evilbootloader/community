@@ -8,7 +8,7 @@ import re
 
 from sandboxd.postprocessing.process_tree import cloned_pid
 from modules.signatures.drakvuf_utils import (
-    HOME, FdTable, KernelSignature, PathSignature, PtraceCalls, arg, compile_all, any_match, endpoint, exec_info, label,
+    HOME, FdTable, KernelSignature, PathSignature, PtraceCalls, arg, compile_all, any_match, contacted_names, domain_in, endpoint, exec_info, label,
     memory_of, name, ok, open_flags, path_of, plugin, ret, to_int, O_PATH,
 )
 
@@ -68,7 +68,8 @@ class CloudCredentials(_CredentialRead):
 class CloudMetadataAccess(KernelSignature):
     """The instance metadata service hands out the machine's cloud
     credentials to whoever asks over HTTP. The guest has none; asking is
-    the technique (TeamTNT, Kinsing, cloud stealers)."""
+    the technique (TeamTNT, Kinsing, cloud stealers), and so is looking up
+    its name, which nobody answers here."""
 
     name = "linux_cloud_metadata_access"
     description = "Queries a cloud instance metadata service (where instance credentials are served)"
@@ -79,6 +80,7 @@ class CloudMetadataAccess(KernelSignature):
     filter_apinames = {"connect", "sock_sendmsg", "do_execveat_common"}
     _IPS = frozenset(("169.254.169.254", "fd00:ec2::254", "100.100.100.200", "169.254.170.2", "169.254.169.123",
                       "168.63.129.16"))
+    _NAMES = ("metadata.google.internal", "metadata.azure.com")
     _COMMANDS = compile_all((r"(?:169\.254\.169\.254|100\.100\.100\.200|metadata\.google\.internal|169\.254\.170\.2|"
                              r"metadata\.azure\.com)",))
 
@@ -89,8 +91,12 @@ class CloudMetadataAccess(KernelSignature):
                 self.hit({"command": info["cmdline"], "process": label(process)})
             return None
         ep = endpoint(call)
-        if ep and ep[1] in self._IPS:
+        # An IPv6 socket has an IPv4 address as ::ffff:169.254.169.254
+        if ep and str(ep[1]).removeprefix("::ffff:") in self._IPS:
             self.hit({"endpoint": "{}:{}".format(ep[1], ep[2]), "process": label(process)})
+        for host, how in contacted_names(call):
+            if domain_in(host, self._NAMES):
+                self.hit({"host": host, "how": how, "process": label(process)})
         return None
 
 
