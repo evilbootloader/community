@@ -4,6 +4,8 @@
 
 from lib.cuckoo.common.abstracts import Signature
 
+from modules.signatures.windows_memory import argument, done, process_at
+
 
 class StealthChildProc(Signature):
     name = "stealth_childproc"
@@ -25,10 +27,18 @@ class StealthChildProc(Signature):
         self.ret = False
 
     def on_call(self, call, process):
+        if not done(call):
+            return
         parenthandle = self.get_argument(call, "ParentHandle")
         pname = process["process_name"].lower()
         cmdline = self.get_argument(call, "CommandLine")
-        if parenthandle and parenthandle != "0xffffffff" and parenthandle != "0xffffffffffffffff":
+        # CreateProcess names the parent in an attribute (PROC_THREAD_ATTRIBUTE_PARENT_PROCESS)
+        # that the trace has not: the new process says whose child it is
+        child = process_at(self, argument(self, call, "ProcessId", "NewPid"), call)
+        if child and child.get("parent_id") == process["process_id"]:
+            return
+        spoofed = child is not None and child.get("parent_id") and child is not process
+        if spoofed or parenthandle and parenthandle != "0xffffffff" and parenthandle != "0xffffffffffffffff":
             self.ret = True
             self.data.append(
                 {"created_process": "Process %s has spoofed parent process with real parent process %s" % (cmdline, pname)}
