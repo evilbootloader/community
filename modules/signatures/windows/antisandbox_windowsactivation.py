@@ -42,7 +42,9 @@ class AntiSandboxWindowsActivation(Signature):
         "RegQueryValueExW",
         # 3. WMI / COM Queries
         "IWbemServices_ExecQuery",
-        "ExecQuery",
+        "IWbemServices_ExecQueryAsync",
+        "IWbemServices_CreateInstanceEnum",
+        "IWbemServices_CreateInstanceEnumAsync",
         # 4. Command Execution
         "CreateProcessInternalW",
         "NtCreateUserProcess",
@@ -95,8 +97,8 @@ class AntiSandboxWindowsActivation(Signature):
                     self.mark_call()
                     self.ret = True
 
-        elif api in ("IWbemServices_ExecQuery", "ExecQuery"):
-            query = self.get_argument(call, "Query")
+        elif api.startswith("IWbemServices_"):
+            query = self.get_argument(call, "Query") or self.get_argument(call, "Class")
             if query:
                 query_lower = query.lower()
 

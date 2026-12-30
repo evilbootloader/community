@@ -29,7 +29,15 @@ class AntiVMWMI(Signature):
     ttps = ["T1497", "T1082", "T1047"]
     mbcs = ["B0001.002", "B0007", "OB0001"]
 
-    filter_apinames = set(["WMI_ExecQuery"])
+    # A script asks for a class by its name as often as by a query: InstancesOf("Win32_BIOS"), Get-WmiObject
+    filter_apinames = set(
+        [
+            "IWbemServices_ExecQuery",
+            "IWbemServices_ExecQueryAsync",
+            "IWbemServices_CreateInstanceEnum",
+            "IWbemServices_CreateInstanceEnumAsync",
+        ]
+    )
 
     def __init__(self, *args, **kwargs):
         Signature.__init__(self, *args, **kwargs)
@@ -71,12 +79,12 @@ class AntiVMWMI(Signature):
         )
 
     def on_call(self, call, process):
-        if call["api"] == "WMI_ExecQuery":
-            query = self.get_argument(call, "Query")
-            if query:
-                querylower = query.lower()
-                if any(indicator in querylower for indicator in self.indicators):
-                    self.ret = True
+        query = self.get_argument(call, "Query") or self.get_argument(call, "Class")
+        if query:
+            querylower = query.lower()
+            if any(indicator in querylower for indicator in self.indicators):
+                self.ret = True
+                if self.pid:
                     self.mark_call()
 
     def on_complete(self):

@@ -16,6 +16,18 @@
 from lib.cuckoo.common.abstracts import Signature
 
 
+def started_by_wmi(results):
+    """The command lines of the processes that WmiPrvSE.exe started because the sample asked WMI to: its
+    calls are not the sample's and not in the report, but the process it made is (trace_split.followed)."""
+    asked = {f.get("target_seqid") for f in (results.get("trace_split") or {}).get("followed") or () if f.get("broker") == "wmi"}
+    commands = []
+    if asked:
+        for process in results.get("behavior", {}).get("processes", []):
+            if process.get("seqid") in asked:
+                commands.append((process.get("environ") or {}).get("CommandLine") or process.get("module_path") or "")
+    return [command for command in commands if command]
+
+
 class WMICreateProcess(Signature):
     name = "wmi_create_process"
     description = "Windows Management Instrumentation (WMI) attempted to create a process"
@@ -53,6 +65,11 @@ class WMICreateProcess(Signature):
                     self.mark_call()
 
     def on_complete(self):
+        for cmdline in started_by_wmi(self.results):
+            if not any(whitelist in cmdline.lower() for whitelist in self.whitelist):
+                self.ret = True
+                if {"command": cmdline} not in self.data:
+                    self.data.append({"command": cmdline})
         return self.ret
 
 
@@ -98,6 +115,11 @@ class WMIScriptProcess(Signature):
                     break
 
     def on_complete(self):
+        for cmdline in started_by_wmi(self.results):
+            if any(utility in cmdline.lower() for utility in self.utilities):
+                self.ret = True
+                if {"command": cmdline} not in self.data:
+                    self.data.append({"command": cmdline})
         return self.ret
 
 
@@ -142,8 +164,11 @@ class Win32ProcessCreate(Signature):
         ]
     )
 
+    # WMI takes both names in any letters
     def on_call(self, call, _):
-        if self.get_argument(call, "class") == "Win32_Process" and self.get_argument(call, "method") == "Create":
+        if (self.get_argument(call, "class") or "").lower() == "win32_process" and (
+            self.get_argument(call, "MethodName") or ""
+        ).lower() == "create":
             if self.pid:
                 self.mark_call()
             return True
