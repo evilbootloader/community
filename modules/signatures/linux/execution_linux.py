@@ -14,6 +14,10 @@ _ARCH_NAME = re.compile(r"(?:^|[./_-])(?:arm[4-7]?l?|armv\d\w*|mips(?:el|64)?|mp
                         r"i[3-6]86|x86(?:_64)?|amd64|aarch64|arc|riscv\d*)$", re.I)
 
 
+# What a shell's signature says of a program that can be one for all its name tells
+_UNNAMED = "not a shell by its name, and no program of the system's"
+
+
 class SuspiciousShellCommand(CommandSignature):
     """One-liners of download-and-run, decode-and-run and reverse shells,
     in any shell or interpreter. procmon has the whole command line of
@@ -252,7 +256,11 @@ class ChmodThenExec(KernelSignature):
 class _ShellOverSocket(KernelSignature):
     """A socket dup2'd onto stdin, stdout and stderr, then a shell or an
     interpreter run in that process: its input and output are the
-    network. Connected (reverse shell) or accepted (bind shell)."""
+    network. Connected (reverse shell) or accepted (bind shell). A copy of
+    sh can have any name, so a file that is not the system's counts too,
+    where the streams are one socket: two that a program opened itself land
+    there when it had closed them. The system's sshd or telnetd that a
+    server gives a connection is none."""
 
     name = None     # a base: never loaded (RunSignatures._should_load_signature)
     severity = 3
@@ -268,10 +276,12 @@ class _ShellOverSocket(KernelSignature):
     def on_call(self, call, process):
         pid = process.get("process_id")
         self.fds.feed(call, pid)
+        programs = self.running(call, process)
         info = exec_info(call)
         if info is None:
             return None
-        if interpreter_name(info["image"]) not in INTERPRETERS:
+        known = interpreter_name(info["image"]) in INTERPRETERS
+        if not known and programs.name(pid) is not None:
             return None
         table = self.fds.table(pid)
         stdio = [table.get(fd) or {} for fd in (0, 1, 2)]
@@ -279,9 +289,10 @@ class _ShellOverSocket(KernelSignature):
         # local service's plumbing.
         sockets = [e for e in stdio if e.get("kind") == "socket"
                    and (e.get("domain") in (AF_INET, AF_INET6) or e.get("remoteip"))]
-        if len(sockets) >= 2 and any(bool(e.get("accepted")) == self.accepted for e in sockets):
+        if len(sockets) >= 2 and any(bool(e.get("accepted")) == self.accepted for e in sockets) \
+                and (known or any(a is b for a, b in zip(sockets, sockets[1:]))):
             peer = next((e for e in sockets if e.get("remoteip") or e.get("remotepath")), sockets[0])
-            self.hit({"shell": info["cmdline"] or info["image"],
+            self.hit({"shell": info["cmdline"] or info["image"], **({} if known else {"file": info["image"], "why": _UNNAMED}),
                       "peer": "{}:{}".format(peer.get("remoteip"), peer.get("remoteport")) if peer.get("remoteip")
                       else peer.get("remotepath"), "process": label(process)})
         return None
@@ -301,7 +312,8 @@ class BindShell(_ShellOverSocket):
 class PtyShell(KernelSignature):
     """A pseudo-terminal opened (/dev/ptmx) and a shell run on it by a
     process that has a network connection: an interactive backdoor, or a
-    caught shell upgraded with pty.spawn / script."""
+    caught shell upgraded with pty.spawn / script. Or a file that is not the
+    system's, as in _ShellOverSocket."""
 
     name = "linux_pty_shell"
     description = "Spawns a shell on a pseudo-terminal, from a process with network connections (interactive backdoor)"
@@ -319,19 +331,22 @@ class PtyShell(KernelSignature):
     def on_call(self, call, process):
         pid = process.get("process_id")
         self.fds.feed(call, pid)
+        programs = self.running(call, process)
         info = exec_info(call)
         if info is None:
             return None
         if any_match(self._COMMANDS, info["cmdline"]):
             self.hit({"command": info["cmdline"], "process": label(process)})
             return None
-        if interpreter_name(info["image"]) not in SHELLS:
+        known = interpreter_name(info["image"]) in SHELLS
+        if not known and programs.name(pid) is not None:
             return None
         table = self.fds.table(pid)
         pty = any((e.get("path") or "").startswith(("/dev/ptmx", "/dev/pts/")) for e in table.values())
         net = any(e.get("kind") == "socket" and ip_kind(e.get("remoteip")) in ("public", "private") for e in table.values())
         if pty and net:
-            self.hit({"shell": info["cmdline"] or info["image"], "process": label(process)})
+            self.hit({"shell": info["cmdline"] or info["image"], **({} if known else {"file": info["image"], "why": _UNNAMED}),
+                      "process": label(process)})
         return None
 
 
