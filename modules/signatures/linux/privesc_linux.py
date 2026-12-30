@@ -4,6 +4,7 @@
 import posixpath
 import re
 
+from sandboxd.postprocessing.process_tree import cloned_pid
 from modules.signatures.drakvuf_utils import (
     CLONE_NEWNS, CLONE_NEWUSER, OPEN_SERVICES, CommandSignature, FdTable, KernelSignature, PathSignature, any_match, arg, base, compile_all,
     env_values, exec_info, file_events, label, name, ok, open_flags, path_of, to_int, u32,
@@ -149,7 +150,10 @@ class UserNamespaceExploit(KernelSignature):
     """A new user namespace (unshare CLONE_NEWUSER) followed by a mount or
     a file-capability xattr, or by writing its own uid map: the setup of
     the namespace-based kernel exploits (OverlayFS CVE-2023-0386 and
-    GameOver(lay), fsconfig CVE-2022-0185, cgroup release_agent)."""
+    GameOver(lay), fsconfig CVE-2022-0185, cgroup release_agent). By unshare
+    or by clone, and in the processes born into it: `unshare -Urm sh -c
+    'mount ...'` mounts in a grandchild. The system's own programs that put
+    themselves or a container in one are left out, not what they run."""
 
     name = "linux_user_namespace_exploit"
     description = "Creates a user namespace and mounts or sets file capabilities in it (namespace-based exploit setup)"
@@ -157,25 +161,42 @@ class UserNamespaceExploit(KernelSignature):
     confidence = 60
     categories = ["privilege_escalation", "exploit"]
     ttps = ["T1068", "T1611"]
-    filter_apinames = {"unshare", "mount", "setxattr", "lsetxattr", "fsetxattr", "open", "openat", "setns"}
+    filter_apinames = {"unshare", "mount", "fsopen", "setxattr", "lsetxattr", "fsetxattr", "setns", "kernel_clone",
+                       "do_execveat_common"} | OPEN_SERVICES
+    _BOXES = frozenset(("bwrap", "podman", "buildah", "crun", "runc", "rootlesskit", "firefox", "firefox-bin", "thunderbird",
+                        "chrome", "chromium", "chromium-browser", "msedge", "brave", "opera"))
 
     def __init__(self, *args, **kwargs):
         KernelSignature.__init__(self, *args, **kwargs)
-        self.userns = set()
+        self.fds = FdTable()
+        self.userns = set()     # (pid, seqid) of a process in one
+        self.born = set()       # (pid, its parent's seqid) of one that began in it
 
     def on_call(self, call, process):
-        pid = process.get("process_id")
+        program = self.running(call, process).name(process.get("process_id"))
+        pid = process.get("process_id"), process.get("seqid")
+        if (pid[0], process.get("parent_seqid")) in self.born:
+            self.userns.add(pid)
         service = name(call)
+        if service == "kernel_clone":
+            child = cloned_pid({"NewPid": to_int(arg(call, "ProcessId", "NewPid"))}), pid[1]
+            flags = str(arg(call, "Flags") or "")
+            if child[0] is None or "CLONE_THREAD" in flags:
+                return None
+            if "CLONE_NEWUSER" in flags and program not in self._BOXES:
+                self.hit({"clone": flags, "process": label(process)}, mark=False)
+            (self.born.add if "CLONE_NEWUSER" in flags or pid in self.userns else self.born.discard)(child)
+            return None
         if service == "unshare" and ok(call):
             flags = to_int(arg(call, "flags")) or 0
             if flags & CLONE_NEWUSER:
                 self.userns.add(pid)
                 self.hit({"unshare": hex(flags), "process": label(process)}, mark=False)
             return None
-        if pid not in self.userns:
+        if pid not in self.userns or program in self._BOXES:
             return None
-        if service == "mount":
-            fstype = str(arg(call, "filesystemtype") or "")
+        if service in ("mount", "fsopen"):
+            fstype = str(arg(call, "filesystemtype", "fs_name") or "")
             self.severity = 3 if fstype in ("overlay", "fuse", "cgroup", "cgroup2") else self.severity
             self.hit({"mount": fstype or str(arg(call, "source")), "target": arg(call, "target"), "process": label(process)})
         elif service in ("setxattr", "lsetxattr", "fsetxattr"):
@@ -191,7 +212,7 @@ class UserNamespaceExploit(KernelSignature):
 
     def on_complete(self):
         # The namespace alone is a sandboxing browser's; what follows in it is the setup.
-        return any("unshare" not in e for e in self.entries())
+        return any("unshare" not in e and "clone" not in e for e in self.entries())
 
 
 class KernelExploitPrimitives(KernelSignature):
