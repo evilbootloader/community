@@ -968,8 +968,9 @@ _SOURCE_PLACES = (
     "/var/cache/yum", "/var/cache/pacman", "/var/lib/apt/lists", "/etc/ld.so.preload", "/etc/ld.so.conf", "/etc/ld.so.conf.d")
 _PACKAGE_SOURCES = re.compile("^(?:{})(?:/|$)".format("|".join(map(re.escape, _SOURCE_PLACES))))
 # What makes dpkg and rpm take their words for files; `dpkg --configure foo` and `rpm -e foo` name packages
-_TAKES_FILES = re.compile(r"^(?:--(?:install|unpack|record-avail|update-avail|merge-avail|upgrade|freshen|reinstall|import|recursive)"
-                          r"|-[a-zA-Z]*[iUFAR][a-zA-Z]*)$")
+_TAKES_FILES = re.compile(r"^(?:--(?:install|unpack|record-avail|update-avail|merge-avail|upgrade|freshen|reinstall|import|recursive|build)"
+                          r"|-[a-zA-Z]*[iUFARb][a-zA-Z]*)$")
+_APT_CONFIGURATION = re.compile(r"\s(?:-c|--config-file)[=\s]*([^\s=]\S*)")
 # Where every run writes, its locks and what it downloaded: after one with a package of the sample's the next is no other for that
 _BOOKS = ("/var/cache/", "/var/lib/")
 # Two names of one file that no record of a trace tells of: a system's /bin was a link to usr/bin before it, and a mount
@@ -994,6 +995,7 @@ class ManagerRun:
         self.images = set()
         self.loaded = set()     # the libraries and modules its processes loaded
         self.words = set()
+        self.given = set()      # those of them the sample itself names as a file
         self.held = {}          # signature -> {path: True}, in order
 
 
@@ -1018,7 +1020,8 @@ class Programs:
     writes is the package's doing, and is the sample's where the sample gave it
     the package, the source or the configuration: `steered` says so at the end,
     when every process has been read, and `linux_package_manager_steered`
-    reports it once.
+    reports it once. So is a package nobody is seen writing, where a system
+    keeps none: it was unpacked with the sample, before the trace.
 
     One of these is in every FdTable and shared with it: fed with each call
     before it is asked, and the first of the signatures counts."""
@@ -1120,7 +1123,10 @@ class Programs:
             if len(run.commands) < 8:
                 run.commands.append(info["cmdline"][:300])
             run.images.update(_one_name(p) for p in (info["image"], info["filename"]) if p.startswith("/"))
-            run.words |= self._files_given(info, program, cwd)
+            words, files = self._files_given(info, program, cwd)
+            run.words |= words
+            if now is None and under is None:       # not apt's own line for its dpkg, nor a package's script's
+                run.given |= files
             self.state[pid] = (program, run, run, seqid)
         else:
             self.state[pid] = (program, None, under, seqid)
@@ -1178,18 +1184,30 @@ class Programs:
     @staticmethod
     def _files_given(info, program, cwd):
         """The files and directories a package manager's command line and
-        APT_CONFIG name. A word is one when it reads as one, or `apt install
-        nginx` beside a directory nginx would be an install of the sample's;
-        dpkg and rpm take any word for one where they install (_TAKES_FILES)."""
+        APT_CONFIG name, and which of them can be nothing else. A word is one
+        when it reads as one, or `apt install nginx` beside a directory nginx
+        would be an install of the sample's; dpkg and rpm take any word for
+        one where they install (_TAKES_FILES). `nginx/stable` may be a file
+        and is a package of that release."""
         _, options, words = command_words(info["cmdline"])
-        words = words + [o for o in options if "=" in o] + env_values(info["env"], "APT_CONFIG")
-        out = set()
+        words = words + [o for o in options if "=" in o]
+        # These are files by where they are, whatever they are called
+        configurations = env_values(info["env"], "APT_CONFIG")
+        if program.startswith("apt"):
+            configurations = configurations + _APT_CONFIGURATION.findall(info["cmdline"])
+        words += [c if c.startswith("/") else "./" + c for c in configurations if c]
+        out, files = set(), set()
         any_word = program in ("dpkg", "rpm") and any(_TAKES_FILES.match(o) for o in options)
         for word in words:
             word = word.rsplit("=", 1)[-1]
-            if "/" in word or _PACKAGE_FILE.search(word) or word and any_word:
-                out.add(_one_name(resolve(word, cwd)))
-        return out - {"/", "."}
+            file = word.startswith(("/", "./", "../")) or _PACKAGE_FILE.search(word) or any_word and not word.isdigit()
+            if word and (file or "/" in word or any_word):
+                path = word if "://" in word else _one_name(resolve(word, cwd))
+                out.add(path)
+                if file:
+                    files.add(path)
+        nothing = {"/", ".", "/dev/null"}
+        return out - nothing, files - nothing
 
     # -- at the end ----------------------------------------------------------------
 
@@ -1219,8 +1237,9 @@ class Programs:
 
         def reason(run):
             for image in sorted(run.images):
-                if put_file(image, run):
-                    return "it replaced the program " + image
+                how = put_file(image, run)
+                if how:
+                    return "it replaced the program " + image if self._samples(image) else how
             for path in sorted(run.loaded | run.words):
                 how = put_file(path, run)
                 if how:
@@ -1232,6 +1251,9 @@ class Programs:
                     how = put(path, run)
                     if how:
                         return how
+            for path in sorted(run.given):
+                if not _SYSTEM_PLACES.match(path) and path not in self.writers and not self._above(path):
+                    return "it brought " + path
             for path in sources:
                 how = put(path, run)
                 if how:
