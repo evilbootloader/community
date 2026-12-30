@@ -118,18 +118,32 @@ class Autorun(Signature):
     ttps += ["T1547", "T1547.001"]  # MITRE v7,8
     mbcs = ["OB0012", "E1112", "F0012"]
 
-    filter_apinames = set(["RegSetValueExA", "RegSetValueExW", "NtSetValueKey", "CreateServiceA", "CreateServiceW"])
+    filter_apinames = set(
+        ["RegSetValueExA", "RegSetValueExW", "NtSetValueKey", "CreateServiceA", "CreateServiceW", "ChangeServiceConfigA", "ChangeServiceConfigW"]
+    )
 
     def __init__(self, *args, **kwargs):
         Signature.__init__(self, *args, **kwargs)
         self.registry_writes = dict()
+        self.services = dict()
         self.found_autorun = False
 
     def on_call(self, call, process):
-        if call["api"].startswith("CreateService") and call["status"]:
-            starttype = int(self.get_argument(call, "StartType"), 10)
+        if call["api"].startswith(("CreateService", "ChangeServiceConfig")):
+            # Both give 0 where they fail
+            if not call["status"] or call.get("return") == "0x0":
+                return
+            # The second has its arguments by the names of its prototype
+            starttype = int(self.get_argument(call, "StartType") or self.get_argument(call, "dwStartType"), 0)
             servicename = self.get_argument(call, "ServiceName")
             binpath = self.get_argument(call, "BinaryPathName")
+            if call["api"].startswith("CreateService"):
+                self.services[(servicename or "").lower()] = binpath
+            elif (servicename or "").lower() in self.services:
+                binpath = self.services[servicename.lower()]
+            else:
+                # One of Windows' own, or another program's: a script of an administrator changes how those start
+                return
             if starttype < 3:
                 self.data.append({"service": servicename})
                 self.data.append({"service_path": binpath})
