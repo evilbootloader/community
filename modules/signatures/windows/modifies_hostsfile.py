@@ -15,6 +15,9 @@
 
 from lib.cuckoo.common.abstracts import Signature
 
+# What is looked at of a hosts file. The sample writes it, and as large as it likes
+MAX_BYTES = 64 << 10
+
 
 class Modifies_HostFile(Signature):
     name = "modify_hostfile"
@@ -32,16 +35,22 @@ class Modifies_HostFile(Signature):
         if match:
             ret = True
             hfile = match.lower()
-            data = ""
+            data = b""
             if "dropped" in self.results:
                 for dfile in self.results["dropped"]:
                     if hfile in map(str.lower, dfile["guest_paths"]):
-                        with open(dfile["path"], "r") as rfile:
-                            data = rfile.read()
+                        try:
+                            with open(dfile["path"], "rb") as rfile:
+                                data = rfile.read(MAX_BYTES + 1)
+                        except OSError:
+                            # That it was written is known without its content
+                            self.data.append({"not read": match})
                         break
                 if data:
-                    for line in data.split("\r\n"):
+                    for line in data[:MAX_BYTES].decode("utf-8", "replace").splitlines():
                         if not line.startswith("#") and len(line) > 4:
                             self.data.append({"added": line})
+                    if len(data) > MAX_BYTES:
+                        self.data.append({"not looked at": f"what is behind the first {MAX_BYTES} bytes"})
 
         return ret
