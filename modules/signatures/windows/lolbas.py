@@ -6,6 +6,12 @@ def _installed(text):
     path = text.lstrip(' \t="').partition('"')[0]
     return path.startswith(("c:\\program files\\", "c:\\program files (x86)\\")) and ".." not in path
 
+def _program(lower):
+    """The name of the program that a command starts, in lower case and without .exe."""
+    lower = lower.lstrip()
+    first = lower[1:].partition('"')[0] if lower.startswith('"') else (lower.split(None, 1) or [""])[0]
+    return first.replace("/", "\\").rpartition("\\")[2].removesuffix(".exe")
+
 
 class LOLBAS_ExecuteBinaryViaPesterPSModule(Signature):
     name = "Execute_Binary_Via_PesterPSModule"
@@ -118,7 +124,7 @@ class LOLBAS_IndirectCommandExecutionViaConsoleWindowHost(Signature):
         cmdlines = self.results.get("behavior", {}).get("summary", {}).get("executed_commands", [])
         for cmdline in cmdlines:
             lower = cmdline.lower()
-            if "conhost.exe" in lower and any(process in lower for process in ("cmd /c", "powershell", "script", "mshta", "curl")):
+            if "conhost" in lower and any(process in lower for process in ("cmd /c", "cmd.exe /c", "powershell", "script", "mshta", "curl")):
                 self.data.append({"command": cmdline})
                 return True
         return False
@@ -138,7 +144,7 @@ class LOLBAS_EvadeExecutionViaFilterManagerControl(Signature):
     def run(self):
         for cmdline in self.results.get("behavior", {}).get("summary", {}).get("executed_commands", []):
             lower = cmdline.lower()
-            if "fltmc" in lower and "unload" in lower and any(arg in lower for arg in ("security", "sysmon", "esensor", "Elastic")):
+            if "fltmc" in lower and "unload" in lower and any(arg in lower for arg in ("security", "sysmon", "esensor", "elastic")):
                 self.data.append({"command": cmdline})
                 return True
         return False
@@ -478,35 +484,32 @@ class LOLBAS_ExecuteBinaryViaInternetExplorerExporter(Signature):
     references = ["https://www.hexacorn.com/blog/2018/04/24/extexport-yet-another-lolbin/"]
     evented = True
 
-    filter_apinames = set(["NtCreateFile"])
+    # The loader opens a DLL with NtOpenFile
+    filter_apinames = set(["NtCreateFile", "NtOpenFile"])
 
     def __init__(self, *args, **kwargs):
         Signature.__init__(self, *args, **kwargs)
         self.detected = False
         self.blacklistedNames = ("mozcrt19.dll", "mozsqlite3.dll", "sqlite3.dll")
         self.whitelistedDirectories = [
-            "\\program files (x86)\\",
-            "\\program files\\",
-            r"\\windows\\system32\\",
-            r"\\windows\\syswow64\\",
+            "c:\\program files (x86)\\",
+            "c:\\program files\\",
+            "c:\\windows\\system32\\",
+            "c:\\windows\\syswow64\\",
         ]
 
     def on_call(self, call, _):
-        if call["api"] == "NtCreateFile":
-            filename = self.get_argument(call, "FileName").lower()
-            handle = int(self.get_argument(call, "FileHandle"), 16)
-            if handle:
-                if any(dllName in filename for dllName in self.blacklistedNames) and not any(
-                    Dir in filename for Dir in self.whitelistedDirectories
-                ):
-                    self.detected = True
+        filename = (self.get_argument(call, "FileName") or "").lower()
+        if call["status"] and any(dllName in filename for dllName in self.blacklistedNames):
+            if not filename.startswith(tuple(self.whitelistedDirectories)):
+                self.detected = True
 
     def on_complete(self):
         if self.detected:
             cmdlines = self.results.get("behavior", {}).get("summary", {}).get("executed_commands", [])
             for cmdline in cmdlines:
                 lower = cmdline.lower()
-                if "extexport.exe" in lower:
+                if "extexport" in lower:
                     self.data.append({"command": cmdline})
                     return True
         return False
@@ -527,7 +530,7 @@ class LOLBAS_ExecuteSuspiciousPowerShellViaSQLPS(Signature):
         cmdlines = self.results.get("behavior", {}).get("summary", {}).get("executed_commands", [])
         for cmdline in cmdlines:
             lower = cmdline.lower()
-            if any(process in lower for process in ("sqltoolsps.exe", "sqlps.exe")) and any(
+            if (any(process in lower for process in ("sqltoolsps.exe", "sqlps.exe")) or _program(lower) in ("sqltoolsps", "sqlps")) and any(
                 arg in lower
                 for arg in (
                     "-e",
@@ -564,8 +567,7 @@ class LOLBAS_ExecuteSuspiciousPowerShellViaRunscripthelper(Signature):
         cmdlines = self.results.get("behavior", {}).get("summary", {}).get("executed_commands", [])
         for cmdline in cmdlines:
             lower = cmdline.lower()
-            argumentCount = lower.split()
-            if "runscripthelper.exe" in lower and "surfacecheck" and (len(argumentCount) - 1) > 3:
+            if "runscripthelper" in lower and "surfacecheck" in lower:
                 self.data.append({"command": cmdline})
                 return True
 
@@ -595,7 +597,7 @@ class LOLBAS_ExecuteBinaryViaPcalua(Signature):
 
 
 class LOLBAS_ExecuteBinaryViaCDB(Signature):
-    name = "execute_binary_via_pcalua"
+    name = "execute_binary_via_cdb"
     description = "Attempts to execute a binary using Microsoft Windows Debugging utility cdb.exe"
     severity = 3
     categories = ["bypass", "execution"]
@@ -609,7 +611,7 @@ class LOLBAS_ExecuteBinaryViaCDB(Signature):
         cmdlines = self.results.get("behavior", {}).get("summary", {}).get("executed_commands", [])
         for cmdline in cmdlines:
             lower = cmdline.lower()
-            if "cdb.exe" in lower and any(arg in lower for arg in ("-cf", "-c", "-pd")):
+            if ("cdb.exe" in lower or _program(lower) == "cdb") and any(arg in lower for arg in ("-cf", "-c", "-pd")):
                 self.data.append({"command": cmdline})
                 return True
 
@@ -636,14 +638,13 @@ class LOLBAS_ExecutePSViaSyncappvpublishingserver(Signature):
 
     def on_call(self, call, _):
         if call["api"] == "CreateProcessInternalW":
-            cmdline = self.get_argument(call, "CommandLine")
-            lower = cmdline.lower()
+            lower = (self.get_argument(call, "CommandLine") or "").lower()
             if "syncappvpublishingserver" in lower and ("n;" in lower or "break;" in lower):
                 if self.pid:
                     self.mark_call()
                 self.sus = True
 
-            if "powershell.exe" in lower:
+            if "powershell" in lower:
                 if self.pid:
                     self.mark_call()
                 self.mal = True
