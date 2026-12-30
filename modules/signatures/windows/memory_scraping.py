@@ -27,6 +27,8 @@ class ReadsMemoryRemoteProcess(Signature):
     minimum = "1.3"
     evented = True
 
+    # Windows' own, and Office's helper, which reads the program that started it
+    READERS = CRASH_REPORTERS | {"aimgr.exe"}
     filter_apinames = either_form(["ReadProcessMemory", "NtReadVirtualMemory"])
 
     def __init__(self, *args, **kwargs):
@@ -38,7 +40,7 @@ class ReadsMemoryRemoteProcess(Signature):
         # not another process: the PID the handle is of, where the monitor
         # gives it, decides
         target = target_of(self, call, process)
-        if target in (None, process["process_id"]) or not done(call) or self.is_installed_program(process, CRASH_REPORTERS):
+        if target in (None, process["process_id"]) or not done(call) or self.is_installed_program(process, self.READERS):
             return
         pair = instance(process), target
         if pair not in self.pairs:

@@ -23,6 +23,7 @@ class malicious_dynamic_function_loading(Signature):
     name = "malicious_dynamic_function_loading"
     description = "Possible malicious dynamic function loading detected"
     severity = 1
+    confidence = 30     # its category alone would make a program Malicious
     categories = ["malware"]
     authors = ["redsand"]
     minimum = "1.3"
@@ -59,7 +60,7 @@ class malicious_dynamic_function_loading(Signature):
     def on_call(self, call, process):
         if call["api"] == "LdrLoadDll":
             self.dll_loaded = True
-        elif self.dll_loaded and call["api"] in RESOLVES:
+        elif self.dll_loaded and call["api"] in RESOLVES and not self.is_installed_program(process, (process["process_name"].lower(),)):
             arg = function_asked(self, call)
             found = self.found.setdefault(instance(process), set())
             if arg in self.malicious_functions and arg not in found:
