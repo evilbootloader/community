@@ -663,15 +663,25 @@ def endpoint(call):
             call.get("localip"), to_int(call.get("localport")))
 
 
+# Of one message no more is printed (--unixsocketmon-max-size-print, sandboxd/guests.py)
+_PRINTED = 2048
+
+
 def payload(call):
-    """The bytes of a unixsocketmon send/receive (`value`, hex)."""
+    """The bytes of a unixsocketmon send/receive. `value` has them as text
+    where all of them are printable, and in hex otherwise, and does not say
+    which. Hex is twice as long as what it is of, and a text no longer than
+    that: `deadbeef` is a message of eight bytes or of four, by its `size`."""
     value = call.get("value")
     if not isinstance(value, str) or not value:
         return b""
+    size = to_int(call.get("size"))
     try:
-        return bytes.fromhex(value)
+        if size is None or len(value) > min(size - (to_int(call.get("unread")) or 0), _PRINTED):
+            return bytes.fromhex(value)
     except ValueError:
-        return b""
+        pass
+    return value.encode("utf-8", "replace")
 
 
 def dns_query_name(data, tcp=False):
