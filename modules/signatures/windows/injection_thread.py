@@ -43,9 +43,9 @@ class ThreadManipulationRemoteProcess(Signature):
         self._resumed(self.creations.calls(self, call, process, thread))
 
     def _resumed(self, calls):
-        for process, target, tid, api, where in calls:
+        for process, target, tid, call, where in calls:
             pair = instance(process), target
-            if api in self.CHANGES:
+            if call["api"] in self.CHANGES:
                 self.changed.add(pair)
                 continue
             # Every program that starts another resumes its first thread, some

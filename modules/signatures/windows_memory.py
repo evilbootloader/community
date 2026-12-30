@@ -91,23 +91,30 @@ class Creations:
     KNOWN GAP: a program that hooks the functions CreateProcess calls in
     itself can write a little into its child in between."""
 
-    CALLS = frozenset(("NtCreateUserProcess", "CreateProcessInternalW"))
+    CALLS = frozenset(("NtCreateUserProcess", "CreateProcessInternalW", "NtOpenProcess"))
     MOST_HELD = 16          # a creation makes three
     MOST_WRITTEN = 0x4000   # in one of them: Windows 10 writes 0x11c0 bytes and 8
 
     def __init__(self):
         self.process = None
         self.children = {}      # PID: (its first thread, the program it runs)
+        self.handles = {}       # what of them the engine may not know: target_of's: PID
         self.under_way = {}     # thread: (PID, [the calls held])
 
     def calls(self, sig, call, process, thread=False):
-        """[(process, target, TargetTID, api, where it is)] of what is now known to be a call on
+        """[(process, target, TargetTID, call, where it is)] of what is now known to be a call on
         another process and none of a creation: this one, or ones held before it."""
         out = []
         if process is not self.process:
             out += self.rest()
-            self.process, self.children = process, {}
+            self.process, self.children, self.handles = process, {}, {}
         tid, api = call.get("thread_id"), call["api"]
+        if api == "NtOpenProcess":
+            # Without procmon's record of it the engine names no owner later
+            handle = argument(sig, call, "ProcessHandle")
+            if handle and call["status"] is True and not call.get("opened_handle"):
+                self.handles[instance(process), "process", handle & ~3] = argument(sig, call, "ProcessId", "ProcessIdentifier")
+            return out
         if api in self.CALLS:
             pid = argument(sig, call, "ProcessId", "NewPid")
             made, held = self.under_way.pop(tid, (None, []))
@@ -115,15 +122,19 @@ class Creations:
                 out += held
             if pid and call["status"] is not False:
                 self.children[pid] = argument(sig, call, "ThreadId", "NewTid"), str(sig.get_argument(call, "ImagePathName") or "")
+                handle = argument(sig, call, "NewThreadHandle", "ThreadHandle")
+                if handle:
+                    self.handles[instance(process), "thread", handle & ~3] = pid
                 if api == "NtCreateUserProcess":
                     self.under_way[tid] = pid, []
             return out
         target = target_of(sig, call, process, thread)
+        target = self.handles.get(target) or target
         if target in (None, process["process_id"]) or not done(call) or self._sandboxes(sig, process, target):
             return out
         if thread and isinstance(target, tuple):        # it may be a thread of the caller's own
             return out
-        entry = process, target, argument(sig, call, "TargetTID", "ThreadId"), api, (sig.pid, sig.cid, sig.seqid)
+        entry = process, target, argument(sig, call, "TargetTID", "ThreadId"), call, (sig.pid, sig.cid, sig.seqid)
         made, held = self.under_way.get(tid, (None, []))
         if made != target or (argument(sig, call, "NumberOfBytesToWrite", "nSize") or 0) > self.MOST_WRITTEN:
             return out + [entry]

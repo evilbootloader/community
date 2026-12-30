@@ -15,6 +15,8 @@
 
 from lib.cuckoo.common.abstracts import Signature
 
+from modules.signatures.windows_memory import argument, done, instance, named, target_of
+
 
 class SectionMappingInjection(Signature):
     name = "section_mapping_injection"
@@ -27,7 +29,7 @@ class SectionMappingInjection(Signature):
     evented = True
     ttps = ["T1055"]
 
-    filter_apinames = {"NtMapViewOfSection", "MapViewOfFile"}
+    filter_apinames = {"NtMapViewOfSection", "NtCreateSection", "NtOpenSection"}
 
     def __init__(self, *args, **kwargs):
         Signature.__init__(self, *args, **kwargs)
@@ -36,22 +38,26 @@ class SectionMappingInjection(Signature):
         self.injected_sections = []
 
     def on_call(self, call, process):
-        section_handle = self.get_argument(call, "SectionHandle") or self.get_argument(call, "hFileMappingObject")
-        process_handle = self.get_argument(call, "ProcessHandle") or self.get_argument(call, "hProcess")
+        section_handle = argument(self, call, "SectionHandle")
+        if not section_handle or not done(call):
+            return
+        # A handle's number is of this process alone, and of one section until it is given out again
+        section = instance(process), section_handle & ~3
+        if call["api"] != "NtMapViewOfSection":
+            self.mapped_sections.pop(section, None)
+            return
 
-        if section_handle and process_handle:
-            sec_str = str(section_handle)
-            proc_handle_str = str(process_handle)
-
-            if sec_str not in self.mapped_sections:
-                self.mapped_sections[sec_str] = set()
-
-            self.mapped_sections[sec_str].add(proc_handle_str)
-            has_local = any(h in ("-1", "0xffffffff", "0xffffffffffffffff") for h in self.mapped_sections[sec_str])
-            has_remote = any(h not in ("-1", "0xffffffff", "0xffffffffffffffff") for h in self.mapped_sections[sec_str])
-            if has_local and has_remote:
+        target = target_of(self, call, process)
+        if target:
+            targets = self.mapped_sections.setdefault(section, set())
+            targets.add(target)
+            remote = targets - {process["process_id"]}
+            if len(remote) < len(targets) and remote:
                 proc_name = process.get("process_name", "unknown")
-                self.injected_sections.append(f"Process {proc_name} mapped shared Section {sec_str} into a remote process")
+                self.injected_sections.append(
+                    f"Process {proc_name} mapped shared Section {section_handle:#x} into a remote process, "
+                    + ", ".join(sorted(named(self, t) for t in remote))
+                )
                 self.mark_call()
                 self.ret = True
 

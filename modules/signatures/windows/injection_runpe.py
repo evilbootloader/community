@@ -14,6 +14,8 @@
 
 from lib.cuckoo.common.abstracts import Signature
 
+from modules.signatures.windows_memory import WRITES, Creations, mark, named
+
 
 class InjectionRUNPE(Signature):
     name = "injection_runpe"
@@ -26,81 +28,43 @@ class InjectionRUNPE(Signature):
     ttps = ["T1055"]  # MITRE v6,7,8
     mbcs = ["OB0006", "OB0013", "E1055"]
 
-    filter_categories = set(["process", "threading"])
+    # The calls on another process that the steps are made of, and on a thread of it
+    ON_THREAD = {"NtGetContextThread", "NtSetContextThread", "NtResumeThread"}
+    filter_apinames = Creations.CALLS | WRITES | ON_THREAD | {
+        "NtUnmapViewOfSection", "NtAllocateVirtualMemory", "NtMapViewOfSection", "NtResumeProcess"}
 
     def __init__(self, *args, **kwargs):
         Signature.__init__(self, *args, **kwargs)
         self.lastprocess = None
+        self.creations = Creations()
 
     def on_call(self, call, process):
         if process is not self.lastprocess:
+            if self.on_complete():
+                return True
+            # technically we should have a separate state machine for each created process, but a sample
+            # may use a handle to its child that nobody can tell whose it is: this is sufficient
             self.sequence = 0
-            # technically we should have a separate state machine for each created process, but since this
-            # code doesn't deal with handles properly as it is, this is sufficient
-            self.process_handles = set()
-            self.thread_handles = set()
-            self.process_map = dict()
-            self.thread_map = dict()
             self.lastprocess = process
 
-        if call["api"] == "NtCreateUserProcess":
-            # Numbers just given out are no longer the handles of an earlier
-            # child. CreateProcess goes on to allocate in the new one, write
-            # into it and resume it, all before it returns: from the third
-            # child on, whose handle had an earlier one's number, any shell or
-            # installer injected code.
-            for name in ("ProcessHandle", "ThreadHandle"):
-                handle = self.get_argument(call, name)
-                self.process_handles.discard(handle)
-                self.thread_handles.discard(handle)
-        elif call["api"] == "CreateProcessInternalW":
-            phandle = self.get_argument(call, "ProcessHandle")
-            thandle = self.get_argument(call, "ThreadHandle")
-            pid = self.get_argument(call, "ProcessId")
-            self.process_handles.add(phandle)
-            self.process_map[phandle] = pid
-            self.thread_handles.add(thandle)
-            self.thread_map[thandle] = pid
-        elif (call["api"] == "NtUnmapViewOfSection" or call["api"] == "NtAllocateVirtualMemory") and self.sequence == 0:
-            if self.get_argument(call, "ProcessHandle") in self.process_handles:
-                self.sequence = 1
-        elif call["api"] == "NtGetContextThread" and self.sequence == 0:
-            if self.get_argument(call, "ThreadHandle") in self.thread_handles:
-                self.sequence = 1
-        elif (
-            call["api"] == "NtWriteVirtualMemory"
-            or call["api"] == "NtWow64WriteVirtualMemory64"
-            or call["api"] == "WriteProcessMemory"
-            or call["api"] == "NtMapViewOfSection"
-        ) and (self.sequence == 1 or self.sequence == 2):
-            if self.get_argument(call, "ProcessHandle") in self.process_handles:
-                self.sequence = self.sequence + 1
-        elif (call["api"] == "NtSetContextThread") and (self.sequence == 1 or self.sequence == 2):
-            if self.get_argument(call, "ThreadHandle") in self.thread_handles:
-                self.sequence = self.sequence + 1
-        elif call["api"] == "NtResumeThread" and (self.sequence == 2 or self.sequence == 3):
-            handle = self.get_argument(call, "ThreadHandle")
-            if handle in self.thread_handles:
-                desc = "{0}({1}) -> {2}({3})".format(
-                    process["process_name"],
-                    str(process["process_id"]),
-                    self.get_name_from_pid(self.thread_map[handle]),
-                    self.thread_map[handle],
-                )
-                self.data.append({"injection": desc})
-                if self.pid:
-                    self.mark_call()
+        # CreateProcess itself allocates in the new process, writes into it and
+        # resumes it, all before it returns: that is no injection
+        for entry in self.creations.calls(self, call, process, call["api"] in self.ON_THREAD):
+            if self._step(*entry):
                 return True
-        elif call["api"] == "NtResumeProcess" and (self.sequence == 2 or self.sequence == 3):
-            handle = self.get_argument(call, "ProcessHandle")
-            if handle in self.process_handles:
-                desc = "{0}({1}) -> {2}({3})".format(
-                    process["process_name"],
-                    str(process["process_id"]),
-                    self.get_name_from_pid(self.process_map[handle]),
-                    self.process_map[handle],
-                )
-                self.data.append({"injection": desc})
-                if self.pid:
-                    self.mark_call()
-                return True
+
+    def on_complete(self):
+        return any(self._step(*entry) for entry in self.creations.rest())
+
+    def _step(self, process, target, tid, call, where):
+        api, child = call["api"], target in self.creations.children
+        if not self.creations.children or not child and isinstance(target, int):
+            return
+        if api in ("NtUnmapViewOfSection", "NtAllocateVirtualMemory", "NtGetContextThread") and self.sequence == 0:
+            self.sequence = 1
+        elif (api in WRITES or api in ("NtMapViewOfSection", "NtSetContextThread")) and self.sequence in (1, 2):
+            self.sequence = self.sequence + 1
+        elif api in ("NtResumeThread", "NtResumeProcess") and self.sequence in (2, 3) and child:
+            self.data.append({"injection": "{0}({1}) -> {2}".format(process["process_name"], process["process_id"], named(self, target))})
+            mark(self, where)
+            return True

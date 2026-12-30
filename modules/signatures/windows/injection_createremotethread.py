@@ -15,6 +15,8 @@
 
 from lib.cuckoo.common.abstracts import Signature
 
+from modules.signatures.windows_memory import WRITES, Creations, mark, named
+
 
 class InjectionCRT(Signature):
     name = "injection_createremotethread"
@@ -28,93 +30,53 @@ class InjectionCRT(Signature):
     ttps += ["U1226"]  # Unprotect
     mbcs = ["OB0006", "OB0013", "E1055"]
 
-    filter_categories = set(["process", "threading"])
+    # The calls on another process that the steps are made of, and on a thread of it
+    ON_THREAD = {"NtQueueApcThread", "NtQueueApcThreadEx", "NtQueueApcThreadEx2"}
+    THREADS = {"CreateRemoteThread", "CreateRemoteThreadEx", "NtCreateThread", "NtCreateThreadEx"}
+    ALLOCATIONS = {"VirtualAllocEx", "VirtualAllocExNuma", "NtAllocateVirtualMemory"}
+    filter_apinames = Creations.CALLS | WRITES | ALLOCATIONS | THREADS | ON_THREAD | {"NtMapViewOfSection"}
 
     def __init__(self, *args, **kwargs):
         Signature.__init__(self, *args, **kwargs)
         self.lastprocess = None
+        self.creations = Creations()
 
     def on_call(self, call, process):
         if process is not self.lastprocess:
+            if self.on_complete():
+                return True
             self.sequence = 0
-            self.process_handles = set()
-            self.process_pids = set()
-            self.handle_map = dict()
             self.lastprocess = process
 
-        if call["api"] == "NtCreateUserProcess":
-            # As in injection_runpe: the number is a new child's now, and what
-            # CreateProcess does in that child is no injection
-            self.process_handles.discard(self.get_argument(call, "ProcessHandle"))
-        elif call["api"] == "OpenProcess" and call["status"] is True:
-            # Both as text: a program that opens itself by its PID is not
-            # another process
-            if str(self.get_argument(call, "ProcessId")) != str(process["process_id"]):
-                handle = call["return"]
-                pid = str(self.get_argument(call, "ProcessId"))
-                self.process_handles.add(handle)
-                self.process_pids.add(pid)
-                self.handle_map[handle] = pid
-        elif call["api"] == "NtOpenProcess" and call["status"] is True:
-            if str(self.get_argument(call, "ProcessIdentifier")) != str(process["process_id"]):
-                handle = self.get_argument(call, "ProcessHandle")
-                pid = str(self.get_argument(call, "ProcessIdentifier"))
-                self.process_handles.add(handle)
-                self.process_pids.add(pid)
-                self.handle_map[handle] = pid
-        elif (call["api"] == "NtMapViewOfSection") and self.sequence == 0:
-            if self.get_argument(call, "ProcessHandle") in self.process_handles:
-                self.sequence = 2
-        elif (call["api"] == "VirtualAllocEx" or call["api"] == "NtAllocateVirtualMemory") and self.sequence == 0:
-            if self.get_argument(call, "ProcessHandle") in self.process_handles:
-                self.sequence = 1
-        elif (
-            call["api"] == "NtWriteVirtualMemory"
-            or call["api"] == "NtWow64WriteVirtualMemory64"
-            or call["api"] == "WriteProcessMemory"
-        ) and self.sequence == 1:
-            if self.get_argument(call, "ProcessHandle") in self.process_handles:
-                self.sequence = 2
-        elif (
-            call["api"] == "NtWriteVirtualMemory"
-            or call["api"] == "NtWow64WriteVirtualMemory64"
-            or call["api"] == "WriteProcessMemory"
-        ) and self.sequence == 2:
-            handle = self.get_argument(call, "ProcessHandle")
-            if handle in self.process_handles:
-                addr = int(self.get_argument(call, "BaseAddress"), 16)
-                buf = self.get_argument(call, "Buffer")
-                if addr >= 0x7C900000 and addr < 0x80000000 and buf.startswith("\\xe9"):
-                    self.description = "Code injection via WriteProcessMemory-modified NTDLL code in a remote process"
-                    procname = self.get_name_from_pid(self.handle_map[handle])
-                    desc = "{0}({1}) -> {2}({3})".format(
-                        process["process_name"], str(process["process_id"]), procname, self.handle_map[handle]
-                    )
-                    self.data.append({"injection": desc})
-                    if self.pid:
-                        self.mark_call()
-                    return True
-        elif (call["api"] == "CreateRemoteThread" or call["api"].startswith("NtCreateThread")) and self.sequence == 2:
-            handle = self.get_argument(call, "ProcessHandle")
-            if handle in self.process_handles:
-                procname = self.get_name_from_pid(self.handle_map[handle])
-                desc = "{0}({1}) -> {2}({3})".format(
-                    process["process_name"], str(process["process_id"]), procname, self.handle_map[handle]
-                )
-                self.data.append({"injection": desc})
-                if self.pid:
-                    self.mark_call()
+        # What CreateProcess does in the child it makes is no injection
+        for entry in self.creations.calls(self, call, process, call["api"] in self.ON_THREAD):
+            if self._step(*entry):
                 return True
-        elif call["api"].startswith("NtQueueApcThread") and self.sequence == 2:
-            if str(self.get_argument(call, "ProcessId")) in self.process_pids:
-                self.description = "Code injection with NtQueueApcThread in a remote process"
-                desc = "{0}({1}) -> {2}({3})".format(
-                    self.lastprocess["process_name"],
-                    str(self.lastprocess["process_id"]),
-                    process["process_name"],
-                    str(process["process_id"]),
-                )
-                self.data.append({"injection": desc})
-                if self.pid:
-                    self.mark_call()
-                return True
+
+    def on_complete(self):
+        return any(self._step(*entry) for entry in self.creations.rest())
+
+    def _step(self, process, target, tid, call, where):
+        api = call["api"]
+        if api == "NtMapViewOfSection" and self.sequence == 0:
+            self.sequence = 2
+        elif api in self.ALLOCATIONS and self.sequence == 0:
+            self.sequence = 1
+        elif api in WRITES and self.sequence == 1:
+            self.sequence = 2
+        elif api in WRITES and self.sequence == 2:
+            addr = int(self.get_argument(call, "BaseAddress"), 16)
+            buf = self.get_argument(call, "Buffer")
+            if addr >= 0x7C900000 and addr < 0x80000000 and buf.startswith("\\xe9"):
+                self.description = "Code injection via WriteProcessMemory-modified NTDLL code in a remote process"
+                return self._found(process, target, where)
+        elif api in self.THREADS and self.sequence == 2:
+            return self._found(process, target, where)
+        elif api in self.ON_THREAD and self.sequence == 2:
+            self.description = "Code injection with NtQueueApcThread in a remote process"
+            return self._found(process, target, where)
+
+    def _found(self, process, target, where):
+        self.data.append({"injection": "{0}({1}) -> {2}".format(process["process_name"], process["process_id"], named(self, target))})
+        mark(self, where)
+        return True
