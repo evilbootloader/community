@@ -41,12 +41,17 @@ class anomalous_deletefile(Signature):
             "powerpnt.exe",
             "acrord32.exe",
         ]
+        # What installers, updaters and browsers clear away of their own
+        self.program_places = ("\\appdata\\local\\", "\\temp\\", "\\program files\\", "\\program files (x86)\\")
 
     def on_call(self, call, process):
         if self.is_installed_program(process, self.safelistprocs):
             return
 
         if call["api"] == "NtDeleteFile" or call["api"] == "DeleteFileA" or call["api"] == "DeleteFileW":
+            filename = (self.get_argument(call, "FileName") or "").lower()
+            if any(place in filename for place in self.program_places):
+                return
             self.loadctr += 1
             self.data.append({"file": "%s" % (self.get_argument(call, "FileName"))})
             if self.pid:
