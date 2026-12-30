@@ -1455,9 +1455,7 @@ def file_events(call):
         path = path_of(call)
         if not path:
             return []
-        if service == "creat":
-            return [(path, "write", done), (path, "probe", done)]
-        flags = open_flags(call)
+        flags = open_flags(call)        # creat's too: O_CREAT | O_WRONLY | O_TRUNC
         out = [(path, "probe", done)]
         if open_writes(flags):
             out.append((path, "write", done))
