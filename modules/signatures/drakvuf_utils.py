@@ -23,6 +23,7 @@ from datetime import datetime, timezone
 from lib.cuckoo.common.abstracts import Signature
 
 from sandboxd.postprocessing.forkmap import ForkMap
+from sandboxd.postprocessing.process_tree import cloned_pid as _cloned_pid
 
 # --- values -----------------------------------------------------------------
 
@@ -106,6 +107,13 @@ def ok(call):
 
 def plugin(call):
     return call.get("plugin") or ""
+
+
+def cloned_pid(call):
+    """The number a kernel_clone returned, None where it made nobody: an
+    error is printed as a number near 2^64. It is the number the CALLER's PID
+    namespace has for the child, which a sample in one of its own chooses."""
+    return _cloned_pid({"NewPid": to_int(arg(call, "ProcessId", "NewPid"))})
 
 
 # --- Linux constants ----------------------------------------------------------
@@ -840,7 +848,7 @@ class FdTable:
                 self.pending_ep[key] = (service, fields)
             return
         if service == "kernel_clone":
-            child = to_int(arg(call, "ProcessId", "NewPid"))
+            child = cloned_pid(call)
             if child is not None and child != pid:
                 self.fds[child] = table.fork()
             return
@@ -997,10 +1005,11 @@ class Programs:
     def __init__(self):
         self.last = None
         self.state = {}         # pid -> (name, ManagerRun it is, ManagerRun it is or descends from, seqid)
+        self.born = {}          # (number a clone returned, its caller's seqid) -> [what each child began with]
         self.runs = []
         self.writers = {}       # path -> {the writer's ManagerRun, None for the sample itself}
         self.mounts = {}        # mount point -> the same
-        self.taken = set()      # pids another process wrote into
+        self.taken = set()      # pids with code of the sample's in them: another process wrote it there
         self.exec_by_manager = False    # of the exec fed last: a package manager starting one
 
     # -- what a signature asks ----------------------------------------------------
@@ -1024,16 +1033,24 @@ class Programs:
         self.last = call
         service, pid, seqid = name(call), process.get("process_id"), process.get("seqid")
         state = self.state.get(pid)
-        if state is None or state[3] not in (None, seqid):
-            state = (None, None, None, seqid)       # not seen forked, or a PID used again
+        if state is None or state[3] != seqid:
+            # Its first call. What it began with is what its parent was then,
+            # if that one says so: a number alone can be a process's that has
+            # nothing to do with the clone (cloned_pid)
+            began = self.born.get((pid, process.get("parent_seqid")))
+            state, taken = began.pop(0) if began else ((None, None, None), False)
+            if taken:
+                self.taken.add(pid)
+        if pid in self.taken:
+            state = (state[0], None, None)      # what it does and starts is the sample's
         self.state[pid] = state = (*state[:3], seqid)
         if service == "do_execveat_common":
             self._exec(call, pid, state)
         elif service == "kernel_clone":
-            child = to_int(arg(call, "ProcessId", "NewPid"))
+            child = cloned_pid(call)
             if child is not None and child != pid:
-                self.state[child] = (*state[:3], None)
-        elif state[1] is not None and pid not in self.taken:
+                self.born.setdefault((child, seqid), []).append((state[:3], pid in self.taken))
+        elif state[1] is not None:
             return          # a package manager's own files and mounts
         elif service in ("ptrace", "__x64_sys_ptrace", "process_vm_writev"):
             target = to_int(arg(call, "TargetPID", "pid"))
@@ -1057,7 +1074,7 @@ class Programs:
             self.writers.setdefault(resolve(destination, cwd), set()).add(under)
         program = self._program(info, _clean(arg(call, "ImagePathName")))
         manager = program in PACKAGE_MANAGERS
-        self.exec_by_manager = manager and now is not None and pid not in self.taken
+        self.exec_by_manager = manager and now is not None
         if manager:
             run = now
             if run is None:
