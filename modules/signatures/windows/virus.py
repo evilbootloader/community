@@ -5,6 +5,8 @@
 
 from lib.cuckoo.common.abstracts import Signature
 
+from modules.signatures.windows_memory import number
+
 
 class Virus(Signature):
     name = "virus"
@@ -82,7 +84,8 @@ class Virus(Signature):
             self.handles.pop(handle, None)
             createdisp = int(self.get_argument(call, "CreateDisposition"), 16)
             if filename and filename.endswith(".exe") and not any(filename.endswith(ignore_exe) for ignore_exe in self.ignorelist):
-                if createdisp == 1:
+                # FILE_OPEN, or FILE_OPEN_IF that found it: IO_STATUS_BLOCK says FILE_OPENED
+                if createdisp == 1 or createdisp == 3 and number(call.get("information")) == 1:
                     if handle not in self.handles and filename not in self.invalidated_files:
                         self.handles[handle] = filename
                 else:
