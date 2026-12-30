@@ -28,7 +28,9 @@ class AntiDBGWindows(Signature):
     ttps += ["U1314"]  # Unprotect
     mbcs = ["OB0001", "OB0007", "B0013", "B0013.001", "B0013.009"]
 
-    filter_categories = set(["windows"])
+    # Not all calls of the category: a program names the class of its own window, too, and so does the console host of any program
+    # with a console (ConsoleWindowClass)
+    filter_apinames = set(["FindWindowA", "FindWindowW", "FindWindowExA", "FindWindowExW"])
 
     def __init__(self, *args, **kwargs):
         Signature.__init__(self, *args, **kwargs)
@@ -55,18 +57,18 @@ class AntiDBGWindows(Signature):
             "Process Monitor - Sysinternals: www.sysinternals.com",
             "Registry Monitor - Sysinternals: www.sysinternals.com",
             "Wget [100%%] http://tristan.ssdcorp.net/guid",
-            r"C:\\Program Files\\Wireshark\\dumpcap.exe",
-            r"C:\\wireshark\\dumpcap.exe",
+            r"C:\Program Files\Wireshark\dumpcap.exe",
+            r"C:\wireshark\dumpcap.exe",
             "C:\\SandCastle\\tools\\FakeServer.exe",
-            r"C:\\Python27\\python.exe",
-            "start.bat - C:\Manual\auto.bat",
+            r"C:\Python27\python.exe",
+            r"start.bat - C:\Manual\auto.bat",
             "Fortinet Sunbox",
             "PEiD v0.95",
             "Total Commander 7.0 - Ahnlab Inc.",
             "Total Commander 6.53 - GRISOFT, s.r.o.",
             "Total Commander 7.56a - Avira Soft",
             "Total Commander 7.56a - ROKURA SRL",
-            r"C:\\strawberry\\perl\\bin\\perl.exe",
+            r"C:\strawberry\perl\bin\perl.exe",
             "ThunderRT6FormDC",
             "TfrmMain",
             "Afx:400000:b:10011:6:350167",
@@ -116,12 +118,10 @@ class AntiDBGWindows(Signature):
         ]
 
         for indicator in indicators:
-            if self.check_argument_call(call, pattern=indicator, ignorecase=True):
+            window = self.check_argument_call(call, pattern=indicator, ignorecase=True)
+            if window:
                 if process["process_name"] not in self.ret.keys():
                     self.ret[process["process_name"]] = list()
-                window = self.get_argument(call, "ClassName")
-                if window == "0":
-                    window = self.get_argument(call, "WindowName")
                 if window not in self.ret[process["process_name"]]:
                     self.ret[process["process_name"]].append(window)
                     if self.pid:

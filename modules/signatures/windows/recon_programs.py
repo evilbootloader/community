@@ -3,13 +3,13 @@
 # See the file 'docs/LICENSE' for copying permission.
 from lib.cuckoo.common.abstracts import Signature
 
-from modules.signatures.utils import re
 
 
 class InstalledApps(Signature):
     name = "recon_programs"
     description = "Collects information about installed applications"
-    severity = 3
+    # Ordinary installers and inventory tools do the same
+    severity = 1
     confidence = 20
     categories = ["discovery"]
     authors = ["Optiv"]
@@ -19,7 +19,7 @@ class InstalledApps(Signature):
     mbcs = ["OB0007"]
     mbcs += ["OC0008", "C0036"]  # micro-behaviour
 
-    filter_apinames = set(["RegQueryValueExA", "RegQueryValueExW"])
+    filter_apinames = set(["RegQueryValueExA", "RegQueryValueExW", "NtQueryValueKey"])
 
     def __init__(self, *args, **kwargs):
         Signature.__init__(self, *args, **kwargs)
@@ -33,20 +33,19 @@ class InstalledApps(Signature):
         if not self.check:
             return None
 
-        if call["api"].startswith("RegQueryValueEx"):
-            keyname = self.get_argument(call, "FullName")
-            uninstall = r"\\microsoft\\windows\\currentversion\\uninstall"
-            if keyname and uninstall in keyname.lower() and keyname.lower().endswith("displayname"):
-                app = self.get_argument(call, "Data")
-                if app:
-                    # Ignore language/architecture name segments
-                    buf = re.sub(r"\([^\)]+\)", "", app).strip()
-                    self.programs.add(buf)
-                    if self.pid:
-                        self.mark_call()
+        keyname = self.get_argument(call, "FullName") or ""
+        uninstall = "\\microsoft\\windows\\currentversion\\uninstall\\"
+        if uninstall in keyname.lower() and keyname.lower().endswith("\\displayname"):
+            # The key's own name: what a query of the registry returned is not in the trace
+            app = keyname[keyname.lower().index(uninstall) + len(uninstall) :].rpartition("\\")[0]
+            if app and app not in self.programs:
+                self.programs.add(app)
+                if self.pid:
+                    self.mark_call()
 
     def on_complete(self):
-        if self.programs:
+        # An installer asks for its own entry, in both views of the registry and by an older name
+        if len(self.programs) > 3:
             for program in self.programs:
                 self.data.append({"Program": program})
             return True

@@ -77,13 +77,16 @@ class DiskInformation(Signature):
         elif (call["api"] == "NtCreateFile" or call["api"] == "NtOpenFile") and call["status"]:
             filename = self.get_argument(call, "FileName")
             handle = int(self.get_argument(call, "FileHandle"), 16)
-            if filename and (
-                filename.lower() == "\\??\\physicaldrive0"
-                or filename.lower().startswith(r"\\device\\harddisk")
-                or "scsi0" in filename.lower()
+            name = (filename or "").lower()
+            if (
+                name.startswith("\\??\\physicaldrive")
+                or (name.startswith("\\device\\harddisk") and not name.startswith("\\device\\harddiskvolume"))
+                or "scsi0" in name
             ):
-                if handle not in self.handles:
-                    self.handles[handle] = filename
+                self.handles[handle] = filename
+            else:
+                # The number of a closed handle is given out again, and NtClose is not in every trace
+                self.handles.pop(handle, None)
         elif call["api"] == "DeviceIoControl" or call["api"] == "NtDeviceIoControlFile":
             ioctl = int(self.get_argument(call, "IoControlCode"), 16)
             if call["api"] == "DeviceIoControl":
