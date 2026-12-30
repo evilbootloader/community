@@ -15,6 +15,20 @@
 
 from lib.cuckoo.common.abstracts import Signature
 
+SCRIPT_HOSTS = ("cscript.exe", "jscript.exe", "mshta.exe", "wscript.exe")
+COPIES = {"CopyFileA", "CopyFileW", "CopyFileExA", "CopyFileExW", "CopyFile2"}
+
+
+def runs_scripts(signature, call, process):
+    """Whether this is a script host, by its name or as a copy of one that this run made; a call that makes a copy is noted."""
+    if call["api"] in COPIES:
+        source = (signature.get_argument(call, "ExistingFileName") or signature.get_argument(call, "pwszExistingFileName") or "").lower()
+        target = (signature.get_argument(call, "NewFileName") or signature.get_argument(call, "pwszNewFileName") or "").lower()
+        if source.rpartition("\\")[2] in SCRIPT_HOSTS or source in signature.copies:
+            signature.copies.add(target)
+        return False
+    return process["process_name"].lower() in SCRIPT_HOSTS or (process.get("module_path") or "").lower() in signature.copies
+
 
 class ScriptNetworkActvity(Signature):
     name = "script_network_activity"
@@ -41,15 +55,15 @@ class ScriptNetworkActvity(Signature):
             "SslEncryptPacket",
             "WSAConnect",
         ]
-    )
+    ) | COPIES
 
     def __init__(self, *args, **kwargs):
         Signature.__init__(self, *args, **kwargs)
         self.ret = False
+        self.copies = set()
 
     def on_call(self, call, process):
-        pname = process["process_name"].lower()
-        if pname.lower() in ["cscript.exe", "jscript.exe", "mshta.exe", "wscript.exe"]:
+        if runs_scripts(self, call, process):
             if call["api"] == "URLDownloadToFileW":
                 self.mbcs += ["C0005"]  # micro-behaviour
                 buff = self.get_argument(call, "FileName").lower()
@@ -183,15 +197,16 @@ class ScriptCreatedProcess(Signature):
     mbcs = ["OB0009", "E1059"]
     mbcs += ["OC0003", "C0017"]  # micro-behaviour
 
-    filter_apinames = set(["CreateProcessInternalW", "NtCreateUserProcess"])
+    filter_apinames = set(["CreateProcessInternalW", "NtCreateUserProcess"]) | COPIES
 
     def __init__(self, *args, **kwargs):
         Signature.__init__(self, *args, **kwargs)
         self.ret = False
+        self.copies = set()
 
     def on_call(self, call, process):
         pname = process["process_name"]
-        if pname.lower() in ["cscript.exe", "jscript.exe", "mshta.exe", "wscript.exe"]:
+        if runs_scripts(self, call, process):
             cmdline = self.get_argument(call, "CommandLine")
             if cmdline:
                 self.ret = True
