@@ -15,6 +15,8 @@
 
 from lib.cuckoo.common.abstracts import Signature
 
+from modules.signatures.utils import re
+
 
 class LsassCredentialDumping(Signature):
     name = "lsass_credential_dumping"
@@ -96,8 +98,8 @@ class RegistryCredentialDumping(Signature):
         ret = False
         cmdlines = self.results.get("behavior", {}).get("summary", {}).get("executed_commands", [])
         for cmdline in cmdlines:
-            lower = cmdline.lower()
-            if "reg" in lower and "save" in lower and (r"hklm\\system" in lower or r"hklm\\sam" in lower):
+            # The whole hive: an administrator saves single keys below SYSTEM
+            if re.search(r'\breg(?:\.exe)?"?\s+save\s+"?(?:hklm|hkey_local_machine)\\(?:sam|system|security)\\?(?:["\s]|$)', cmdline, re.I):
                 ret = True
                 self.data.append({"command": cmdline})
 
@@ -231,9 +233,11 @@ class DumpLSAViaWindowsErrorReporting(Signature):
 
     def on_call(self, call, process):
         # Checking parent process for false positives.
-        if process["process_name"].lower() in ("WerFaultSecure.exe", "WerFault.exe") and call["api"] == "NtCreateFile":
-            filename = self.get_argument(call, "FileName")
-            if filename.endswith(".dmp") and "lsass_" in filename:
+        if process["process_name"].lower() in ("werfaultsecure.exe", "werfault.exe") and call["api"] == "NtCreateFile":
+            filename = (self.get_argument(call, "FileName") or "").lower()
+            # lsass_*.dmp, and lsass.exe.<PID>.dmp of the dumps a registry key turns on
+            if filename.endswith(".dmp") and filename.rpartition("\\")[2].startswith("lsass"):
+                self.mark_call()
                 return True
 
 
@@ -253,8 +257,9 @@ class KerberosCredentialAccessViaRubeus(Signature):
     def run(self):
         for cmdline in self.results.get("behavior", {}).get("summary", {}).get("executed_commands", []):
             lower = cmdline.lower()
-            if "rebeus" in lower and any(
-                arg in lower
+            if any(
+                # By the arguments where nothing else has them: the file can be called anything
+                arg in lower and ("rubeus" in lower or arg.startswith(("ask", "s4u", "ptt", "golden", "createnetonly", "dump /service")))
                 for arg in (
                     "asreproast",
                     "dump /service:krbtgt",
@@ -276,8 +281,9 @@ class KerberosCredentialAccessViaRubeus(Signature):
                     "golden /rc4",
                     "golden /aes128",
                     "golden /aes256",
-                    "changpw /ticket",
+                    "changepw /ticket",
                 )
             ):
+                self.data.append({"command": cmdline})
                 return True
         return False

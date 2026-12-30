@@ -15,6 +15,8 @@
 
 from lib.cuckoo.common.abstracts import Signature
 
+from modules.signatures.utils import re
+
 
 class MimikatzModules(Signature):
     name = "mimikatz_modules"
@@ -31,16 +33,8 @@ class MimikatzModules(Signature):
         ret = False
         cmdlines = self.results.get("behavior", {}).get("summary", {}).get("executed_commands", [])
         for cmdline in cmdlines:
-            lower = cmdline.lower()
-            if (
-                "CRYPTO::" in lower
-                or "KERBEROS::" in lower
-                or "LSADUMP::" in lower
-                or "MISC::" in lower
-                or "PRIVILEGE::" in lower
-                or "SEKURLSA::" in lower
-                or "TOKEN::" in lower
-            ):
+            # Not Name::Token::x, a name in the source of a program
+            if re.search(r"(?<![\w:])(?:crypto|kerberos|lsadump|misc|privilege|sekurlsa|token)::[a-z]", cmdline, re.I):
                 ret = True
                 self.data.append({"module": cmdline})
 
