@@ -107,7 +107,8 @@ class NetworkDNSTunnelingRequest(Signature):
 class NetworkDNSIDN(Signature):
     name = "network_dns_idn"
     description = "Generates a DNS query to IDN/Punycode domain"
-    severity = 2
+    # A name with an umlaut is written so too
+    severity = 1
     categories = ["network", "dns"]
     authors = ["ditekshen"]
     minimum = "1.3"
@@ -116,15 +117,15 @@ class NetworkDNSIDN(Signature):
     ttps += ["T1071.004"]  # MITRE v7,8
     mbcs = ["OC0006", "C0011"]  # micro-behaviour
 
-    filter_apinames = set(["DnsQueryA"])
+    filter_apinames = set(["DnsQuery_A", "DnsQuery_W", "DnsQuery_UTF8"])
 
     def on_call(self, call, process):
         qname = self.get_argument(call, "Name")
         if qname:
-            if qname.startswith("xn--"):
-                return True
+            if ".xn--" in "." + qname.lower():
                 if self.pid:
                     self.mark_call()
+                return True
 
 
 class NetworkDNSSuspiciousQueryType(Signature):
@@ -140,20 +141,22 @@ class NetworkDNSSuspiciousQueryType(Signature):
     ttps += ["T1071.004", "T1095"]  # MITRE v7,8
     mbcs = ["OC0006", "C0011"]  # micro-behaviour
 
-    filter_apinames = set(["DnsQueryA"])
+    filter_apinames = set(["DnsQuery_A", "DnsQuery_W", "DnsQuery_UTF8"])
 
     def __init__(self, *args, **kwargs):
         Signature.__init__(self, *args, **kwargs)
         self.match = False
-        self.qtype_whitelist = [1, 2, 5, 10, 12, 15, 16, 28, 255]
+        # With SOA, SRV, NAPTR, SVCB and HTTPS, which Windows, Office and browsers ask for; not NULL (10), which only tunnels do
+        self.qtype_whitelist = [1, 2, 5, 6, 12, 15, 16, 28, 33, 35, 64, 65, 255]
 
     def on_call(self, call, process):
         self.qtype = self.get_argument(call, "Type")
         if self.qtype:
-            if self.qtype not in self.qtype_whitelist:
-                return True
+            if int(self.qtype, 0) not in self.qtype_whitelist:
+                self.data.append({"type": self.qtype, "name": self.get_argument(call, "Name")})
                 if self.pid:
                     self.mark_call()
+                return True
 
 
 class NetworkDNSBlockChain(Signature):

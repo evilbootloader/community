@@ -22,6 +22,11 @@ def is_below(host, domains):
     return any(name.endswith("." + domain.lstrip(".")) for domain in domains)
 
 
+def host_of(url):
+    """The host of an URL, without a user's name before it."""
+    return (url or "").partition("://")[2].partition("/")[0].partition("?")[0].partition("#")[0].rpartition("@")[2]
+
+
 class LegitDomainAbuse(Signature):
     name = "legitimate_domain_abuse"
     description = "Connection to a legitimate domain from an unexpected process"
@@ -33,7 +38,9 @@ class LegitDomainAbuse(Signature):
     ttps = ["T1102"]  # MITRE v6,7,8
     references = ["https://go.recordedfuture.com/hubfs/reports/cta-2023-0816.pdf", "https://lots-project.com/"]
 
-    filter_apinames = set(["GetAddrInfoExW", "InternetConnectA", "InternetConnectW", "UrlDownloadToFile", "WinHttpConnect"])
+    filter_apinames = set(
+        ["GetAddrInfoExW", "InternetConnectA", "InternetConnectW", "URLDownloadToFileA", "URLDownloadToFileW", "WinHttpConnect"]
+    )
 
     def __init__(self, *args, **kwargs):
         Signature.__init__(self, *args, **kwargs)
@@ -127,14 +134,10 @@ class LegitDomainAbuse(Signature):
                 self.mark_call()
                 self.ret = True
 
-        if call["api"] == "UrlDownloadToFile":
-            pname = process["process_name"]
-            if pname.lower() not in self.ignoreprocs:
-                server = self.get_argument(call, "Url")
-                for domain in self.legitdomains:
-                    if domain in server:
-                        self.mark_call()
-                        self.ret = True
+        if call["api"].startswith("URLDownloadToFile"):
+            if is_below(host_of(self.get_argument(call, "URL")), self.legitdomains):
+                self.mark_call()
+                self.ret = True
 
     def on_complete(self):
         return self.ret
