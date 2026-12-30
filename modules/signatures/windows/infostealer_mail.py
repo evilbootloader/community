@@ -24,22 +24,24 @@ class EmailStealer(Signature):
 
         file_indicators = (
             r".*\.pst$",
-            r".*\\Microsoft\\Windows\\ Live\\ Mail.*",
-            r".*\\Microsoft\\Address\\ Book\\.*\.wab$",
-            r".*\\Microsoft\\Outlook\\ Express\\.*\.dbx$",
+            r".*\\Microsoft\\Windows Live Mail.*",
+            r".*\\Microsoft\\Address Book\\.*\.wab$",
+            r".*\\Microsoft\\Outlook Express\\.*\.dbx$",
             r".*\\Foxmail\\mail\\.*\\Account\.stg$",
             r".*\\Foxmail.*\\Accounts\.tdat$",
             r".*\\Thunderbird\\Profiles\\.*\.default$",
             r".*\\AppData\\Roaming\\Thunderbird\\profiles.ini$",
+            r".*\\Thunderbird\\Profiles\\[^\\]+\\(?:logins\.json|signons\.sqlite|key[34]\.db)$",
         )
+        # Not Windows Messaging Subsystem\MSMapiApps: it names libraries, and mapi32.dll reads it in every program that can send a mail
         registry_indicators = [
-            r".*\\Microsoft\\Windows\\ Messaging\\ Subsystem\\MSMapiApps.*",
-            r".*\\Microsoft\\Windows\\ Messaging\\ Subsystem\\Profiles.*",
-            r".*\\Microsoft\\Windows\\ NT\\CurrentVersion\\Windows\\ Messaging\\ Subsystem\\Profiles.*",
+            r".*\\Microsoft\\Windows Messaging Subsystem\\Profiles.*",
+            r".*\\Microsoft\\Windows NT\\CurrentVersion\\Windows Messaging Subsystem\\Profiles.*",
             r".*\\Microsoft\\Office\\.*\\Outlook\\Profiles\\Outlook.*",
-            r".*\\Microsoft\\Office\\Outlook\\OMI\\ Account\\ Manager\\Accounts.*",
-            r".*\\Microsoft\\Internet\\ Account\\ Manager\\Accounts.*",
-            r".*\\Software\\(Wow6432Node\\)?IncrediMail.*" r".*\\Software\\(Wow6432Node\\)?Microsoft\\Windows\\ Live\\ Mail.*",
+            r".*\\Microsoft\\Office\\Outlook\\OMI Account Manager\\Accounts.*",
+            r".*\\Microsoft\\Internet Account Manager\\Accounts.*",
+            r".*\\Software\\(Wow6432Node\\)?IncrediMail.*",
+            r".*\\Software\\(Wow6432Node\\)?Microsoft\\Windows Live Mail.*",
         ]
         if self.results.get("target", {}).get("category", "") == "file":
             registry_indicators.append(r".*\\Software\\(Wow6432Node\\)?Clients\\Mail.*")
