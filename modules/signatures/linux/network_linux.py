@@ -194,7 +194,7 @@ class DnsTunneling(KernelSignature):
         if len(sub) >= 25 or (len(sub) >= 12 and self._entropy(sub) >= 3.8):
             self.subdomains.setdefault(parent, set()).add(sub)
         if qtype in (16, 10, 65399):
-            self.txt[parent] = self.txt.get(parent, 0) + 1
+            self.txt[parent] = self.txt.get(parent, 0) + 1 + (to_int(call.get("repeated")) or 0)
         return None
 
     def on_complete(self):
@@ -738,7 +738,8 @@ class LargeUpload(KernelSignature):
     def on_call(self, call, process):
         ep = endpoint(call)
         if ep and ip_kind(ep[1]) in ("public", "private"):
-            self.sent[ep[1]] = self.sent.get(ep[1], 0) + (to_int(call.get("size")) or len(payload(call)))
+            size = to_int(call.get("size")) or len(payload(call))
+            self.sent[ep[1]] = self.sent.get(ep[1], 0) + size * (1 + (to_int(call.get("repeated")) or 0))
         return None
 
     def on_complete(self):

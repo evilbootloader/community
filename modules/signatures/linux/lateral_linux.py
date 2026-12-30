@@ -42,9 +42,10 @@ class KnownHostsAccess(PathSignature):
 
 
 class SelfPropagation(KernelSignature):
-    """A process that read its own executable and then sent a comparable
-    amount of data to another host: the program copying itself over the
-    network (a worm), or uploading itself."""
+    """A process that read its own executable and sent a comparable amount
+    of data to another host: the program copying itself over the network (a
+    worm), or uploading itself. In whichever order: the sends a sendfile
+    makes are in the trace before the call, which is there at its return."""
 
     name = "linux_self_propagation"
     description = "Reads its own executable and sends it to another host (worm propagation)"
@@ -63,19 +64,19 @@ class SelfPropagation(KernelSignature):
     def on_call(self, call, process):
         pid = process.get("process_id")
         self.fds.feed(call, pid)
-        service = name(call)
+        service, times = name(call), 1 + (to_int(call.get("repeated")) or 0)
         image = process.get("module_path") or ""
         # x64's sendfile is sendfile64 (out_fd, in_fd, offset, count); i386 has both
         if (service in ("read", "pread64") or service in SENDFILE_SERVICES) and ok(call):
             fd = arg(call, "fd", "in_fd")
             path = (self.fds.get(pid, fd) or {}).get("path") or ""
             if path in ("/proc/self/exe", "/proc/{}/exe".format(pid)) or (image and path == image):
-                self.read_self[pid] = self.read_self.get(pid, 0) + max(to_int(call.get("return")) or 0, 0)
-        elif service == "sock_sendmsg" and pid in self.read_self:
+                self.read_self[pid] = self.read_self.get(pid, 0) + max(to_int(call.get("return")) or 0, 0) * times
+        elif service == "sock_sendmsg":
             ep = endpoint(call)
             if ep and ip_kind(ep[1]) in ("public", "private"):
                 key = (pid, ep[1])
-                self.sent[key] = self.sent.get(key, 0) + (to_int(call.get("size")) or 0)
+                self.sent[key] = self.sent.get(key, 0) + (to_int(call.get("size")) or 0) * times
         return None
 
     def on_complete(self):
