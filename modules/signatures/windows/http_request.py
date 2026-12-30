@@ -58,7 +58,8 @@ class HTTP_Request(Signature):
                 if any(domain in url for domain in domain_passlist):
                     return None
                 else:
-                    self.urls.add(url)
+                    if len(self.urls) < 1000:
+                        self.urls.add(url[:1024])
                     if self.pid:
                         self.mark_call()
         elif call["api"].startswith("InternetOpenUrl"):
@@ -67,7 +68,8 @@ class HTTP_Request(Signature):
                 if any(domain in url for domain in domain_passlist):
                     return None
                 else:
-                    self.urls.add(url)
+                    if len(self.urls) < 1000:
+                        self.urls.add(url[:1024])
                     if self.pid:
                         self.mark_call()
 

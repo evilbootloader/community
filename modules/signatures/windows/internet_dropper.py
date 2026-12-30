@@ -39,11 +39,11 @@ class Internet_Dropper(Signature):
 
     @staticmethod
     def owner(host):
-        """example.co.uk, not co.uk: two mirrors of one vendor are his."""
+        """example.co.uk, not co.uk, and hp.com: two mirrors of one vendor are his."""
         labels = host.lower().rstrip(".").split(".")
         if labels[-1].isdigit() or len(labels) < 3:
             return host.lower()
-        return ".".join(labels[-3 if len(labels[-2]) <= 3 else -2:])
+        return ".".join(labels[-3 if len(labels[-1]) == 2 and len(labels[-2]) <= 3 else -2:])
 
     def on_call(self, call, process):
         if call["api"].startswith("InternetConnect"):
@@ -51,8 +51,8 @@ class Internet_Dropper(Signature):
         elif call["api"].startswith("HttpOpenRequest"):
             host = self.hosts.get((process["process_id"], str(self.get_argument(call, "InternetHandle"))))
             uri = self.get_argument(call, "Path")
-            if host and uri and uri != "/" and len(self.uris) < 1000:
-                self.uris.setdefault(uri[:1024], set()).add(host.lower())
+            if host and uri and uri != "/" and (len(self.uris) < 20000 or uri[:512] in self.uris):
+                self.uris.setdefault(uri[:512], set()).add(host.lower())
                 if self.pid:
                     self.mark_call()
 
