@@ -37,10 +37,16 @@ class DriverLoad(Signature):
 
     def on_call(self, call, process):
         drivername = self.get_argument(call, "DriverServiceName")
+        # One the kernel refused loaded nothing
+        if call["status"] is False:
+            return
         self.data.append({"driver_service_name": drivername})
         self.found_driverload = True
         if self.pid:
             self.mark_call()
+
+    def on_complete(self):
+        return self.found_driverload
 
 
 class InstallKernelDriverService(Signature):
@@ -62,14 +68,14 @@ class InstallKernelDriverService(Signature):
 
     def on_call(self, call, process):
         service_type = self.get_argument(call, "ServiceType")
-        binary_path = self.get_argument(call, "BinaryPathName")
 
-        is_kernel_driver = (isinstance(service_type, str) and "SERVICE_KERNEL_DRIVER" in service_type) or service_type in (
-            1,
-            "1",
-            "0x00000001",
-        )
+        # SERVICE_KERNEL_DRIVER, SERVICE_FILE_SYSTEM_DRIVER. Windows asks for no
+        # .sys at the end of the file's name
+        try:
+            is_driver = int(str(service_type), 0) in (1, 2)
+        except ValueError:
+            is_driver = "KERNEL_DRIVER" in str(service_type) or "FILE_SYSTEM_DRIVER" in str(service_type)
 
-        if is_kernel_driver and binary_path and binary_path.lower().endswith(".sys"):
-            return True
+        if is_driver:
             self.mark_call()
+            return True
