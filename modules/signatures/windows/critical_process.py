@@ -15,6 +15,8 @@
 
 from lib.cuckoo.common.abstracts import Signature
 
+from modules.signatures.windows_memory import argument, done
+
 ProcessBreakOnTermination = 29
 
 
@@ -30,13 +32,9 @@ class CriticalProcess(Signature):
     filter_apinames = set(["NtSetInformationProcess"])
 
     def on_call(self, call, process):
-        infoclass = self.get_argument(call, "ProcessInformationClass")
-
-        if infoclass is not None:
-            infoclass = int(infoclass)
-        if call["return"] == 0 and infoclass == ProcessBreakOnTermination:
-            processinfo = self.get_raw_argument(call, "ProcessInformation")
-            if processinfo == 1:
+        infoclass = argument(self, call, "ProcessInformationClass")
+        if infoclass == ProcessBreakOnTermination and done(call):
+            if argument(self, call, "ProcessInformation"):
                 if self.pid:
                     self.mark_call()
                 self.data.append({"process": process["process_name"] + ":" + str(process["process_id"])})

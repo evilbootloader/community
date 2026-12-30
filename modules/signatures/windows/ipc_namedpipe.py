@@ -113,18 +113,16 @@ class EscalatePrivilegeViaNamedPipe(Signature):
 
     filter_apinames = set(["CreateProcessInternalW"])
 
-    def on_call(self, call, process):
-        pname = process["process_name"].lower()
+    def __init__(self, *args, **kwargs):
+        Signature.__init__(self, *args, **kwargs)
+        self.browsers = set()
 
-        # Checking parent process for false positives.
-        if pname in ("chrome.exe", "msedge.exe") and call["api"] == "CreateProcessInternalW":
-            cmdline = self.get_argument(call, "CommandLine")
-            lower = cmdline.lower()
-            if (
-                any(process in lower for process in ("cmd.exe", "powershell.exe", "sc.exe", "schtasks.exe"))
-                and r"\\\\.\\pipe\\" in lower
-            ):
-                return False
+    def on_call(self, call, process):
+        # Checking parent process for false positives: a browser starts the
+        # program an extension talks to with pipes for its input and output
+        cmdline = " ".join((self.get_argument(call, "CommandLine") or "").lower().split())
+        if cmdline and self.is_installed_program(process, ("chrome.exe", "msedge.exe")):
+            self.browsers.add(cmdline)
 
     def on_complete(self):
         cmdlines = self.results.get("behavior", {}).get("summary", {}).get("executed_commands", [])
@@ -132,7 +130,9 @@ class EscalatePrivilegeViaNamedPipe(Signature):
             lower = cmdline.lower()
             if (
                 any(process in lower for process in ["cmd.exe", "powershell.exe", "sc.exe", "schtasks.exe"])
-                and r"\\\\.\\pipe\\" in lower
+                and "\\\\.\\pipe\\" in lower
+                and not " ".join(lower.split()).endswith(tuple(self.browsers))
             ):
+                self.data.append({"command": cmdline})
                 return True
         return False

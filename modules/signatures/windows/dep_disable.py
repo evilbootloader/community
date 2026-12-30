@@ -15,6 +15,8 @@
 
 from lib.cuckoo.common.abstracts import Signature
 
+from modules.signatures.windows_memory import argument, done
+
 ProcessExecuteFlags = 34
 
 
@@ -33,14 +35,10 @@ class DEPDisable(Signature):
     filter_apinames = set(["NtSetInformationProcess"])
 
     def on_call(self, call, process):
-        infoclass = self.get_argument(call, "ProcessInformationClass")
-
-        if infoclass is not None:
-            infoclass = int(infoclass)
-        # ProcessDEPPolicy
-        if call["return"] == 0 and infoclass == ProcessExecuteFlags:
-            processinfo = self.get_raw_argument(call, "ProcessInformation")
-            if processinfo == 0:
+        infoclass = argument(self, call, "ProcessInformationClass")
+        if infoclass == ProcessExecuteFlags and done(call):
+            # MEM_EXECUTE_OPTION_ENABLE: data may be executed
+            if (argument(self, call, "ProcessInformation") or 0) & 2:
                 self.data.append({"process": process["process_name"] + ":" + str(process["process_id"])})
                 if self.pid:
                     self.mark_call()

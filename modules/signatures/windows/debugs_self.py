@@ -15,6 +15,8 @@
 
 from lib.cuckoo.common.abstracts import Signature
 
+from modules.signatures.windows_memory import argument, process_at
+
 
 class DebugsSelf(Signature):
     name = "debugs_self"
@@ -29,12 +31,11 @@ class DebugsSelf(Signature):
     filter_apinames = set(["CreateProcessInternalW"])
 
     def on_call(self, call, process):
-        createflags = int(self.get_argument(call, "CreationFlags"), 16)
-        pid = self.get_argument(call, "ProcessId")
-        if createflags & 1:
-            for proc in self.results["behavior"]["processes"]:
-                if proc["process_id"] == pid and proc["module_path"].lower() == process["module_path"].lower():
-                    # DEBUG_PROCESS on a copy of ourselves
-                    if self.pid:
-                        self.mark_call()
-                    return True
+        # DEBUG_PROCESS, DEBUG_ONLY_THIS_PROCESS
+        if (argument(self, call, "CreationFlags") or 0) & 3:
+            proc = process_at(self, argument(self, call, "ProcessId"), call)
+            if proc and proc["module_path"] and proc["module_path"].lower() == (process["module_path"] or "").lower():
+                # On a copy of ourselves
+                if self.pid:
+                    self.mark_call()
+                return True

@@ -16,6 +16,8 @@
 
 from lib.cuckoo.common.abstracts import Signature
 
+from modules.signatures.windows_memory import RESOLVES, function_asked, instance
+
 
 class malicious_dynamic_function_loading(Signature):
     name = "malicious_dynamic_function_loading"
@@ -29,13 +31,12 @@ class malicious_dynamic_function_loading(Signature):
     ttps += ["T1574", "T1574.002"]  # MITRE v7,8
     mbcs = ["F0015"]
 
-    filter_apinames = set(["LdrGetProcedureAddress", "LdrLoadDll"])
+    filter_apinames = RESOLVES | {"LdrLoadDll"}
 
     def __init__(self, *args, **kwargs):
         Signature.__init__(self, *args, **kwargs)
         self.dll_loaded = False
-        self.loadctr = 0
-        self.list = []
+        self.found = {}
         self.malicious_functions = [
             "LookupAccountNameLocalW",
             "LookupAccountNameLocalA",
@@ -43,8 +44,6 @@ class malicious_dynamic_function_loading(Signature):
             "LookupAccountSidA",
             "LookupAccountSidLocalW",
             "LookupAccountSidLocalA",
-            "CoTaskMemAlloc",
-            "CoTaskMemFree",
             "LookupAccountNameW",
             "LookupAccountNameA",
             "NetLocalGroupGetMembers",
@@ -60,18 +59,15 @@ class malicious_dynamic_function_loading(Signature):
     def on_call(self, call, process):
         if call["api"] == "LdrLoadDll":
             self.dll_loaded = True
-        elif self.dll_loaded and call["api"] == "LdrGetProcedureAddress":
-            arg = self.get_argument(call, "FunctionName")
-            if arg in self.malicious_functions:
-                self.data.append(
-                    {
-                        "SuspiciousDynamicFunction": "%s/%s"
-                        % (self.get_argument(call, "ModuleName"), self.get_argument(call, "FunctionName"))
-                    }
-                )
+        elif self.dll_loaded and call["api"] in RESOLVES:
+            arg = function_asked(self, call)
+            found = self.found.setdefault(instance(process), set())
+            if arg in self.malicious_functions and arg not in found:
+                found.add(arg)
+                self.data.append({"SuspiciousDynamicFunction": arg})
                 if self.pid:
                     self.mark_call()
 
     def on_complete(self):
-        if self.loadctr > 0:
-            return True
+        # An installer looks up two, OpenProcessToken and AdjustTokenPrivileges, to restart Windows (NSIS)
+        return any(len(found) > 2 for found in self.found.values())

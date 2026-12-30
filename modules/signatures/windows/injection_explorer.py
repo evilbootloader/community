@@ -15,6 +15,8 @@
 
 from lib.cuckoo.common.abstracts import Signature
 
+from modules.signatures.windows_memory import argument, done, target_of
+
 
 class InjectionExplorer(Signature):
     name = "injection_explorer"
@@ -56,12 +58,10 @@ class InjectionExplorer(Signature):
         self.parent = (str(), int())
         self.injected = (str(), int())
         self.sharedsections = [
-            r"\\basenamedobjects\\shimsharedmemory",
-            r"\\basenamedobjects\\windows_shell_global_counters",
-            "\\basenamedobjects\\msctf.shared.sfm.mih",
-            "\\basenamedobjects\\msctf.shared.sfm.amf",
-            "\\basenamedobjects\\urlzonessm_administrator",
-            "\\basenamedobjects\\urlzonessm_system",
+            "shimsharedmemory",
+            "windows_shell_global_counters",
+            "msctf.shared.sfm.mih",
+            "msctf.shared.sfm.amf",
         ]
 
     def on_call(self, call, process):
@@ -70,10 +70,15 @@ class InjectionExplorer(Signature):
             self.lastprocess = process
 
         if call["api"] == "NtOpenSection" or call["api"] == "NtCreateSection":
-            name = self.get_argument(call, "ObjectAttributes")
-            if name.lower() in self.sharedsections:
+            # Its name alone where it is opened in the directory a process is given
+            name = (self.get_argument(call, "ObjectAttributes") or "").lower().rpartition("\\")[2]
+            # urlzonessm_ and the user's name
+            if self.sequence == 0 and (name in self.sharedsections or name.startswith("urlzonessm_")):
                 self.sequence = 1
         elif self.sequence == 1 and call["api"] == "NtOpenProcess":
+            target = argument(self, call, "ProcessIdentifier", "ProcessId")
+            if not done(call) or target in (None, process["process_id"]):
+                return
             self.sequence = 2
             self.parent = (process["process_name"], process["process_id"])
             pid = str(self.get_argument(call, "ProcessIdentifier"))
@@ -83,7 +88,9 @@ class InjectionExplorer(Signature):
             or call["api"] == "NtReadVirtualMemory"
             or call["api"] == "NtWow64ReadVirtualMemory64"
         ):
-            self.sequence = 3
+            # Every program reads its own by this function
+            if done(call) and target_of(self, call, process) != process["process_id"]:
+                self.sequence = 3
         elif self.sequence == 3 and call["api"].startswith("FindWindow"):
             classname = self.get_argument(call, "ClassName")
             if classname.lower() == "shell_traywnd":

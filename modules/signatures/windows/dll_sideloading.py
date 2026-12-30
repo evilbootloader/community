@@ -19,7 +19,9 @@ from lib.cuckoo.common.abstracts import Signature
 class DLLLoadSuspiciousDirectory(Signature):
     name = "dllload_suspicious_directory"
     description = "A DLL was loaded from a suspicious directory"
-    severity = 2
+    # An installer and a program installed for one user load their own from such
+    # a directory too
+    severity = 1
     confidence = 50
     categories = ["side loading"]
     authors = ["Kevin Ross"]
@@ -32,16 +34,10 @@ class DLLLoadSuspiciousDirectory(Signature):
     def __init__(self, *args, **kwargs):
         Signature.__init__(self, *args, **kwargs)
         self.ret = False
-        # Any exclusions added to this list needs to be in lower format.
-        self.ignore_directories = [
-            r"c:\\windows\\system32\\",
-            r"c:\\windows\\syswow64\\",
-            r"c:\\windows\\",
-            r"c:\\windows\\winsxs\\",
-            "c:\\program files\\",
-            "c:\\program files (x86)\\",
-            "c:\\programdata\\",
-        ]
+        self.seen = set()
+        # Any exclusions added to this list needs to be in lower format. Defender's
+        # and the packaged applications' are there, in every program that starts
+        self.ignore_directories = ["c:\\programdata\\microsoft\\"]
 
     filter_apinames = set(["DllLoadNotification"])
 
@@ -50,18 +46,32 @@ class DLLLoadSuspiciousDirectory(Signature):
             return None
 
         if call["api"] == "DllLoadNotification":
-            notificationreason = self.get_argument(call, "NotificationReason")
-            dllname = self.get_argument(call, "DllName")
-            if notificationreason == "load":
+            notificationreason = self.get_argument(call, "Event")
+            dllname = self.get_argument(call, "DllName") or ""
+            if notificationreason == "load" and "\\" in dllname:
                 pname = process["process_name"].lower()
                 dllnamelower = dllname.lower()
-                is_ignored = any(dllnamelower.startswith(d) for d in self.ignore_directories)
+                # The kernel's name of the file, without the volume
+                if dllnamelower.startswith("\\"):
+                    dllnamelower = "c:" + dllnamelower
+                # Where programs are installed, unless this run wrote it there
+                installed = self.is_installed_program({**process, "module_path": dllnamelower}, (dllnamelower.rpartition("\\")[2],))
+                written = self.results["behavior"]["summary"].get("write_files") or []
+                is_ignored = installed or (
+                    any(dllnamelower.startswith(d) for d in self.ignore_directories)
+                    and dllnamelower not in (name.lower() for name in written)
+                )
+                # The program itself is a module of its process too, and a DLL that was submitted is where it was put
+                sample = ((self.results.get("target") or {}).get("file") or {}).get("name") or ""
+                if dllnamelower in (*self.seen, (process["module_path"] or "").lower()) or dllnamelower.endswith("\\" + sample.lower()):
+                    return None
                 if not is_ignored:
+                    self.seen.add(dllnamelower)
                     self.mark_call()
                     self.data.append(
                         {
-                            "suspicious_dll_load": "Process %s loaded a DLL from a suspicious directory, this is possibly indicative of DLL side loading/search order hijacking"
-                            % (pname)
+                            "suspicious_dll_load": "Process %s loaded %s from a suspicious directory, this is possibly indicative of DLL side loading/search order hijacking"
+                            % (pname, dllname)
                         }
                     )
                     self.ret = True
