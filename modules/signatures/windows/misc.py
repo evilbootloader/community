@@ -1,5 +1,7 @@
 from lib.cuckoo.common.abstracts import Signature
 
+from modules.signatures.utils import re
+
 
 def guests_own(signature, process, places):
     """Whether `process` runs a program of the guest's own out of `places`, beginnings of a full path. That a folder's name is somewhere in
@@ -96,12 +98,15 @@ class SuspiciousScheduledTaskCreationviaMasqueradedXMLFile(Signature):
     def on_complete(self):
         for cmdline in self.results.get("behavior", {}).get("summary", {}).get("executed_commands", []):
             lower = cmdline.lower()
+            # What it is given, and not any .xml in the command: the task's name can have one
+            xml = re.search(r"[/-]xml\"?\s+(\"[^\"]*\"|\S+)", lower)
             if (
-                "schtasks.exe" in lower
+                "schtasks" in lower
                 and any(arg in lower for arg in ("/create", "-create"))
-                and any(arg in lower for arg in ("/xml", "-xml"))
-                and not ".xml" in lower
+                and xml
+                and not xml.group(1).strip('"').endswith(".xml")
             ):
+                self.data.append({"command": cmdline})
                 return True
         return False
 

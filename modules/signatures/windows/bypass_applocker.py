@@ -37,7 +37,7 @@ class SquiblydooBypass(Signature):
             if (
                 "regsvr32" in lower
                 and ("/s" in lower or "-s" in lower)
-                and ("/u" in lower or "-u" in lower)
+                and any(switch in lower for switch in ("/u", "-u", "/i:", "-i:"))
                 and ("scrobj" in lower or "vbscript" in lower or "jscript" in lower)
             ):
                 ret = True
@@ -63,8 +63,9 @@ class RegSrv32SquiblydooDLLLoad(Signature):
     def on_call(self, call, process):
         pname = process["process_name"]
         if pname.lower() == "regsvr32.exe":
-            filename = self.get_argument(call, "FileName")
-            if filename.lower() in ["scrobj.dll", "jscript.dll", "vbscript.dll"]:
+            filename = (self.get_argument(call, "FileName") or "").lower().replace("/", "\\")
+            # A script that registers the other two anew names them by their path
+            if filename.rpartition("\\")[2] == "scrobj.dll" or filename in ["jscript.dll", "vbscript.dll"]:
                 if self.pid:
                     self.mark_call()
                 return True

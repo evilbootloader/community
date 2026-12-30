@@ -30,8 +30,8 @@ class DisablesWindowsFirewall(Signature):
 
     def run(self):
         indicators = [
-            r"netsh\s+firewall\s+set.*disable",
-            r"netsh\s+advfirewall\s+set.*off",
+            r"(?>.*?netsh(\.exe)?\"?\s+\"?firewall\"?\s+\"?set\b).*disable",
+            r"(?>.*?netsh(\.exe)?\"?\s+\"?advfirewall\"?\s+\"?set\b).*\boff\b",
         ]
 
         for indicator in indicators:

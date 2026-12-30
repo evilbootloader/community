@@ -15,6 +15,8 @@
 
 from lib.cuckoo.common.abstracts import Signature
 
+from modules.signatures.utils import re
+
 
 class UACBypassEventvwr(Signature):
     name = "uac_bypass_eventvwr"
@@ -36,6 +38,7 @@ class UACBypassEventvwr(Signature):
         Signature.__init__(self, *args, **kwargs)
         self.eventvrw = False
         self.ret = False
+        self.console = r'"?[a-z]:\\windows\\(system32|syswow64)\\mmc\.exe"?\s+"?[a-z]:\\windows\\(system32|syswow64)\\eventvwr\.msc\b'
 
     def on_call(self, call, process):
         if call["api"].startswith("RegQueryValueEx"):
@@ -48,27 +51,23 @@ class UACBypassEventvwr(Signature):
                     self.data.append({"reg_query_name": fullname})
                     self.data.append({"reg_query_data": data})
 
-        if call["api"] == "CreateProcessInternalW":
+        if call["api"] in ("CreateProcessInternalW", "NtCreateUserProcess"):
             pname = process["process_name"]
             if pname.lower() == "eventvwr.exe" and self.eventvrw:
-                cmdline = self.get_argument(call, "CommandLine")
-                if ("mmc " in cmdline.lower() or "mmc.exe" in cmdline.lower()) and "eventvwr.msc" in cmdline.lower():
-                    self.data.append({"command": cmdline})
-                    if self.pid:
-                        self.mark_call()
-                    self.ret = True
-
-        if call["api"] == "NtCreateUserProcess":
-            pname = process["process_name"]
-            if pname.lower() == "eventvwr.exe" and self.eventvrw:
-                cmdline = self.get_argument(call, "CommandLine")
-                if ("mmc " in cmdline.lower() or "mmc.exe" in cmdline.lower()) and "eventvwr.msc" in cmdline.lower():
+                cmdline = self.get_argument(call, "CommandLine") or self.get_argument(call, "ApplicationName") or ""
+                # The console with its own file is what it starts where nobody changed the command
+                if not re.match(self.console, cmdline, re.I | re.S):
                     self.data.append({"command": cmdline})
                     if self.pid:
                         self.mark_call()
                     self.ret = True
 
     def on_complete(self):
+        # The command of the user's own, which Windows does not have
+        match = self.check_write_key(pattern=r"HKEY_CURRENT_USER\\Software\\Classes\\mscfile\\shell\\open\\command(\\.*)?$", regex=True)
+        if match:
+            self.data.append({"regkey": match})
+            self.ret = True
         return self.ret
 
 
@@ -134,7 +133,7 @@ class UACBypassCMSTP(Signature):
         # This is a straight catch of the .inf file with content we want being dropped
         if call["api"] == "NtWriteFile":
             filename = self.get_argument(call, "HandleName") or ""
-            if filename.endswith(".inf"):
+            if filename.lower().endswith(".inf"):
                 buf = self.get_argument(call, "Buffer") or ""
                 if "runpresetupcommands" in buf.lower():
                     self.data.append({"dropped .inf file": filename})
@@ -147,7 +146,7 @@ class UACBypassCMSTP(Signature):
         if call["api"] in ("CopyFileExA", "CopyFileExW", "MoveFileWithProgressW", "MoveFileWithProgressTransactedW"):
             origfile = self.get_argument(call, "ExistingFileName")
             destfile = self.get_argument(call, "NewFileName") or ""
-            if destfile.endswith(".inf"):
+            if destfile.lower().endswith(".inf"):
                 self.data.append({"dropped .inf file": "%s was moved to destination file %s" % (origfile, destfile)})
                 self.droppedinf.append(destfile)
                 if self.pid:
@@ -159,8 +158,10 @@ class UACBypassCMSTP(Signature):
         for cmdline in cmdlines:
             lower = cmdline.lower()
             if self.inf and "cmstp" in lower and ".inf" in lower:
+                words = re.split(r'[\s"\\/]+', lower)
                 for dropped in self.droppedinf:
-                    if dropped.lower() in lower:
+                    # Started from its folder the file is named without it
+                    if dropped.lower() in lower or dropped.lower().rpartition("\\")[2] in words:
                         self.data.append({"command": cmdline})
                         self.ret = True
 

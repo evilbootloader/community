@@ -30,7 +30,7 @@ class AddsAdminUser(Signature):
     ttps += ["T1136.001"]  # MITRE v7,8
 
     def run(self):
-        indicators = r"(?>.*?net)(?>.*?localgroup\sadministrators).*/add"
+        indicators = r"(?>.*?net)(?>.*?localgroup\"?\s+\"?administrators).*/add"
 
         match = self.check_executed_command(pattern=indicators, regex=True)
         if match:
@@ -51,7 +51,7 @@ class OverwritesAdminPassword(Signature):
     ttps = ["T1098"]  # MITRE v6,7,8
 
     def run(self):
-        indicators = r".*net(\.exe)?.*user\sadministrator\s.*"
+        indicators = r"(?>.*?net)(?>.*?user\"?\s+\"?administrator\"?\s)"
 
         match = self.check_executed_command(pattern=indicators, regex=True)
         if match:
@@ -73,7 +73,7 @@ class AddsUser(Signature):
     ttps += ["T1136.001"]  # MITRE v7,8
 
     def run(self):
-        indicators = r".*net(1)?(\.exe)?\suser\s[^administrator(s)?\s].*/add"
+        indicators = r"(?>.*?net1?(\.exe)?\"?\s+\"?user\"?(?=\s)(?!\s+\"?administrators?\b)).*/add"
 
         match = self.check_executed_command(pattern=indicators, regex=True)
         if match:

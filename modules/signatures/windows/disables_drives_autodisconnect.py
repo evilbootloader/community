@@ -29,22 +29,26 @@ class DisablesMappedDrivesAutodisconnect(Signature):
 
     filter_apinames = set(["CreateProcessInternalW", "ShellExecuteExW", "NtCreateUserProcess"])
 
+    def words(self, call, name):
+        """The argument in lower case, as net.exe reads it: without the quotes, one blank between two words."""
+        return " ".join((self.get_argument(call, name) or "").lower().replace('"', " ").split())
+
     def on_call(self, call, process):
         if call["api"] == "CreateProcessInternalW":
-            cmdline = self.get_argument(call, "CommandLine").lower()
+            cmdline = self.words(call, "CommandLine")
             if "config server" in cmdline and "/autodisconnect:" in cmdline and "net" in cmdline:
                 if self.pid:
                     self.mark_call()
                 return True
         if call["api"] == "NtCreateUserProcess":
-            cmdline = self.get_argument(call, "CommandLine").lower()
+            cmdline = self.words(call, "CommandLine")
             if "config server" in cmdline and "/autodisconnect:" in cmdline and "net" in cmdline:
                 if self.pid:
                     self.mark_call()
                 return True
         elif call["api"] == "ShellExecuteExW":
-            filepath = self.get_argument(call, "FilePath").lower()
-            params = self.get_argument(call, "Parameters").lower()
+            filepath = self.words(call, "FilePath")
+            params = self.words(call, "Parameters")
             if "config server" in params and "/autodisconnect:" in params and "net" in filepath:
                 if self.pid:
                     self.mark_call()
