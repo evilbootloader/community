@@ -9,6 +9,7 @@ class RansomwareRecyclebin(Signature):
     name = "ransomware_recyclebin"
     description = "Empties the Recycle Bin, indicative of ransomware"
     severity = 3
+    confidence = 50  # a program that cleans the disk does it too
     categories = ["ransomware"]
     authors = ["Optiv"]
     minimum = "1.2"
@@ -17,6 +18,6 @@ class RansomwareRecyclebin(Signature):
     mbcs += ["OC0001", "C0047"]  # micro-behaviour
 
     def run(self):
-        if self.check_delete_file(pattern=r"C:\\RECYCLER\\.*", regex=True):
+        if self.check_delete_file(pattern=r"[A-Z]:\\(RECYCLER|\$Recycle\.Bin)\\.*", regex=True):
             return True
         return False
