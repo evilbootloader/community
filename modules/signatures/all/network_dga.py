@@ -30,7 +30,9 @@ class NetworkDGA(Signature):
     mbcs += ["OC0006", "C0011"]  # micro-behaviour
 
     def run(self):
-        resolv_success = 0
+        # Each name once: how many addresses it has is up to who owns it
+        resolved = set()
+        failed = set()
         dga_score = 0
 
         if "network" in self.results:
@@ -39,7 +41,8 @@ class NetworkDGA(Signature):
                     for dns in self.results["network"]["dns"]:
                         for ans in dns["answers"]:
                             if ans["type"] == "NXDOMAIN":
-                                if dns["request"].count(".") == 1:
+                                if dns["request"].count(".") == 1 and dns["request"].lower() not in failed:
+                                    failed.add(dns["request"].lower())
                                     num_cnt = sum(c.isdigit() for c in dns["request"])
                                     # whitelist domains with potentially the year in the name
                                     if num_cnt > 1 and "20" not in dns["request"]:
@@ -52,13 +55,13 @@ class NetworkDGA(Signature):
                                         dga_score += 2
                                     dga_score += 1
                             else:
-                                resolv_success += 1
+                                resolved.add(dns["request"].lower())
 
         # to deal with old malware with completely dead domains
-        if not resolv_success:
-            dga_score = 0
-        else:
-            dga_score /= resolv_success
-
-        if dga_score > 4:
+        if not resolved:
+            return False
+        # Many names that do not exist are a sign by themselves; a few are one beside few that do
+        if len(failed) >= 10 or dga_score / len(resolved) > 4:
+            self.data.extend({"domain": name} for name in sorted(failed)[:20])
             return True
+        return False
