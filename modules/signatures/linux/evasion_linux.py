@@ -343,8 +343,9 @@ class Timestomp(KernelSignature):
     categories = ["stealth"]
     ttps = ["T1070", "T1070.006"]
     filter_apinames = UTIME_SERVICES | OPEN_SERVICES | {"do_execveat_common", "kernel_clone"}
-    # In a shell's line, up to the command's end: `touch x; grep -r y` is none. The touch it then runs is judged by _DATED
-    _COMMANDS = compile_all((r"\A(?>[\s\S]*?(?:^|[/\s])touch\s)[^\S\n]*(?:[^\s;&|]+[^\S\n]+)*(?:-[acm]*[rdt]\b|--reference|--date|-[acm]*\s*-d)",))
+    # In a shell's line, up to the command's end: `touch x; grep -r y` is none, and a line that ends with a backslash goes on.
+    # The touch it then runs is judged by _DATED
+    _COMMANDS = compile_all((r"\A(?>[\s\S]*?(?:^|[/\s])touch\s)[^\S\n]*(?:[^\s;&|]+(?:[^\S\n]|(?<=\\)\n)+)*(?:-[acm]*[rdt]\b|--reference|--date|-[acm]*\s*-d)",))
     # An option of touch's own command line that gives a time, its value attached or not, a long one cut short
     _DATED = re.compile(r"\s(?:-[acfhm]*[rdt]|--[dr])")
     # Programs that set times to preserve them: copies, archives, package
