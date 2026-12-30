@@ -43,7 +43,9 @@ class DeletesExecutedFiles(Signature):
         return start.startswith(path) and start[len(path) : len(path) + 1] in ("", '"', " ", "\t")
 
     def run(self):
-        cmdlines = self.results.get("behavior", {}).get("summary", {}).get("executed_commands", [])
+        # In lower case, as the sample can write a name one way in the command
+        # and another in the deletion
+        cmdlines = [c.lower() for c in self.results.get("behavior", {}).get("summary", {}).get("executed_commands", [])]
         # A command names what it reads and writes as well (`tar -xf a.tar`), and
         # a script that clears that away executed none of it. So the file has to
         # be of a kind that runs, or to be the program of a command, under any
@@ -52,8 +54,9 @@ class DeletesExecutedFiles(Signature):
 
         if cmdlines:
             for deletedfile in self.results.get("behavior", {}).get("summary", {}).get("delete_files", []):
-                runs = deletedfile.lower().endswith(RUNNABLE)
-                if any(deletedfile in cmdline if runs else self._program(cmdline, deletedfile) for cmdline in cmdlines):
+                path = deletedfile.lower()
+                runs = path.endswith(RUNNABLE)
+                if any(path in cmdline if runs else self._program(cmdline, path) for cmdline in cmdlines):
                     self.data.append({"file": deletedfile})
 
         if len(self.data) > 0:

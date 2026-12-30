@@ -30,11 +30,11 @@ class DeletesExecutedFiles(Signature):
             "winword.exe",
             "excel.exe",
         )
-        self.blacklistedPaths = ["\\users\\", r"\\windows\\temp\\", "\\programdata\\", r"\\windows\\microsoft.net\\"]
+        self.blacklistedPaths = ["\\users\\", "\\windows\\temp\\", "\\programdata\\", "\\windows\\microsoft.net\\"]
 
     def on_call(self, call, process):
         if call["api"] in ("NtDeleteFile", "DeleteFileA", "DeleteFileW"):
-            if "ConsoleHost_history.txt" in self.get_argument(call, "FileName"):
+            if "consolehost_history.txt" in (self.get_argument(call, "FileName") or "").lower():
                 self.isDeleted = True
                 if self.pid:
                     self.mark_call()
@@ -42,9 +42,17 @@ class DeletesExecutedFiles(Signature):
 
     def on_complete(self):
 
+        # Deleted by its handle or by a system call of the sample's own, it is
+        # in the summary alone
+        deleted = self.check_delete_file(pattern=r".*\\ConsoleHost_history\.txt$", regex=True)
+        if deleted:
+            self.isDeleted = True
+            self.data.append({"file": deleted})
+
         # Verify True Positives
         if self.isDeleted:
             for proc in self.results.get("behavior", {}).get("processtree", []):
-                if proc.get("name") in self.blacklistedApps or proc["module_path"].lower() in self.blacklistedPaths:
+                path = (proc["module_path"] or "").lower()
+                if (proc.get("name") or "").lower() in self.blacklistedApps or any(part in path for part in self.blacklistedPaths):
                     return True
         return False
