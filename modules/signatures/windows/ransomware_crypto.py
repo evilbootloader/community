@@ -71,6 +71,9 @@ class KernelCryptoDriverAbuse(Signature):
     name = "kernel_crypto_driver_abuse"
     description = "Excessive IOCTL calls to the Kernel Security Device Driver (KsecDD), indicative of ransomware/wiper hardware-accelerated mass encryption"
     severity = 3
+    # Not Malicious by itself: this device encrypts a .NET SecureString again
+    # for each character put in it, so one long password is over the limit
+    confidence = 50
     categories = ["ransomware", "wiper", "crypto"]
     authors = ["Kevin Ross"]
     minimum = "1.3"
@@ -78,11 +81,13 @@ class KernelCryptoDriverAbuse(Signature):
     ttps = ["T1486", "T1562.001"]
     mbcs = ["OB0008", "E1486"]
 
-    filter_apinames = {"NtCreateFile", "NtOpenFile", "DeviceIoControl", "NtDeviceIoControlFile"}
+    # DeviceIoControl asks through this one, whose record names the device
+    filter_apinames = {"NtDeviceIoControlFile"}
+    # What any program asks of it: random numbers, and who provides an algorithm
+    ORDINARY = (0x390008, 0x390400)
 
     def __init__(self, *args, **kwargs):
         Signature.__init__(self, *args, **kwargs)
-        self.ksec_handles = {}
         self.ioctl_counts = {}
         self.process_names = {}
         self.ignore_procs = {"chrome.exe", "firefox.exe", "msedge.exe", "iexplore.exe", "opera.exe", "brave.exe", "safari.exe"}
@@ -96,27 +101,15 @@ class KernelCryptoDriverAbuse(Signature):
         if not pname or self.is_installed_program(process, self.ignore_procs):
             return None
 
-        if pid not in self.ksec_handles:
-            self.ksec_handles[pid] = set()
-            self.ioctl_counts[pid] = 0
-            self.process_names[pid] = pname
+        handle_name = self.get_argument(call, "HandleName") or ""
+        if handle_name.lower() != "\\device\\ksecdd" or int(self.get_argument(call, "IoControlCode") or "0", 16) in self.ORDINARY:
+            return None
 
-        if call["api"] in ("NtCreateFile", "NtOpenFile"):
-            filename = self.get_argument(call, "FileName")
-            if filename and r"\\device\\ksecdd" in filename.lower():
-                handle = self.get_argument(call, "FileHandle")
-                if handle:
-                    self.ksec_handles[pid].add(handle)
+        self.ioctl_counts[pid] = self.ioctl_counts.get(pid, 0) + 1
+        self.process_names[pid] = pname
 
-        elif call["api"] in ("DeviceIoControl", "NtDeviceIoControlFile"):
-            handle_name = self.get_argument(call, "HandleName")
-            handle = self.get_argument(call, "DeviceHandle") or self.get_argument(call, "FileHandle")
-
-            if (handle in self.ksec_handles[pid]) or (handle_name and r"\\device\\ksecdd" in handle_name.lower()):
-                self.ioctl_counts[pid] += 1
-
-                if self.ioctl_counts[pid] <= 20:
-                    self.mark_call()
+        if self.ioctl_counts[pid] <= 20:
+            self.mark_call()
 
     def on_complete(self):
         ret = False
