@@ -31,7 +31,7 @@ class AccessesMailslot(Signature):
 
     def run(self):
         indicators = [
-            r"\\MAILSLOT\\NET\\NETLOGON$",
+            r"(.*\\)?MAILSLOT\\NET\\NETLOGON$",
         ]
 
         for indicator in indicators:

@@ -30,7 +30,11 @@ class AccessesSysvol(Signature):
     mbcs += ["OC0001", "C0051"]  # micro-behaviour
 
     def run(self):
-        indicators = [r".*\\Windows\\SYSVOL\\.*", r"\\sysvol\\.*\\policies\\.*", r"\\sysvol\\.*\\scripts\\.*"]
+        # A domain controller's own folder, and its share: as a path was given, and as the kernel names an open file of it
+        indicators = [
+            r".*\\Windows\\SYSVOL\\.*",
+            r"(UNC|\\Device\\Mup(\\;[^\\]+)*)\\[^\\]+\\sysvol\\[^\\]+\\(policies|scripts)\\.*",
+        ]
 
         for indicator in indicators:
             match = self.check_file(pattern=indicator, regex=True)
@@ -53,7 +57,11 @@ class WritesSysvol(Signature):
     mbcs = ["OC0001", "C0052"]  # micro-behaviour
 
     def run(self):
-        indicators = [r".*\\Windows\\SYSVOL\\.*", r"\\sysvol\\.*\\policies\\.*", r"\\sysvol\\.*\\scripts\\.*"]
+        # A domain controller's own folder, and its share: as a path was given, and as the kernel names an open file of it
+        indicators = [
+            r".*\\Windows\\SYSVOL\\.*",
+            r"(UNC|\\Device\\Mup(\\;[^\\]+)*)\\[^\\]+\\sysvol\\[^\\]+\\(policies|scripts)\\.*",
+        ]
 
         for indicator in indicators:
             match = self.check_write_file(pattern=indicator, regex=True)

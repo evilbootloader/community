@@ -16,7 +16,8 @@ class AntiAVWhitespace(Signature):
     mbcs = ["OB0006", "F0004"]
 
     def run(self):
-        indicator = r"\s{10,}"
+        # As much as moves the rest out of sight. Less is the indentation of a command that a script has on several lines
+        indicator = r".*?\S\s{64,}\S"
 
         matches = self.check_executed_command(pattern=indicator, regex=True, all=True)
         if matches:

@@ -33,9 +33,8 @@ class AntiSandboxSboxieObjects(Signature):
     filter_apinames = set(["NtOpenDirectoryObject"])
 
     def on_call(self, call, process):
-        objectattr = self.get_argument(call, "ObjectAttributes")
-        if len(objectattr) >= 10:
-            if objectattr[2:10] == r"\Sandbox":
-                if self.pid:
-                    self.mark_call()
-                return True
+        objectattr = self.get_argument(call, "ObjectAttributes") or ""
+        if (objectattr.lower() + "\\").startswith("\\sandbox\\"):
+            if self.pid:
+                self.mark_call()
+            return True
