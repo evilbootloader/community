@@ -48,7 +48,7 @@ class EnumeratesRunningProcesses(Signature):
     def on_call(self, call, process):
         procname = self.get_argument(call, "ProcessName")
         procpid = self.get_argument(call, "ProcessId")
-        if process["process_name"].lower() in self.safelist:
+        if self.is_installed_program(process, self.safelist):
             return False
         else:
             if procpid and procname:
