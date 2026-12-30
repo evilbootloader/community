@@ -30,31 +30,31 @@ class PersistsDotNetDevUtility(Signature):
     ttps += ["T1127", "T1218"]  # MITRE v6,7,8
     ttps += ["T1218.004"]  # MITRE v7,8
 
-    filter_apinames = set(["CopyFileA", "CopyFileW", "CopyFileExW", "RegSetValueExA", "RegSetValueExW"])
+    filter_apinames = set(["CopyFileA", "CopyFileW", "CopyFileExW", "RegSetValueExA", "RegSetValueExW", "NtSetValueKey"])
 
     def __init__(self, *args, **kwargs):
         Signature.__init__(self, *args, **kwargs)
         self.devtools = [
-            re.compile(r"[A-Za-z]:\\Windows\\Microsoft\\\\\.NET\\Framework\\v.*\\RegAsm\.exe", re.IGNORECASE),
-            re.compile(r"[A-Za-z]:\\Windows\\Microsoft\\\\\.NET\\Framework\\v.*\\MSBuild\.exe", re.IGNORECASE),
-            re.compile(r"[A-Za-z]:\\Windows\\Microsoft\\\\\.NET\\Framework\\v.*\\RegSvcs\.exe", re.IGNORECASE),
-            re.compile(r"[A-Za-z]:\\Windows\\Microsoft\\\\\.NET\\Framework\\v.*\\InstallUtil\.exe", re.IGNORECASE),
+            re.compile(r"[A-Za-z]:\\Windows\\Microsoft\.NET\\Framework(64)?\\v[^\\]*\\RegAsm\.exe", re.IGNORECASE),
+            re.compile(r"[A-Za-z]:\\Windows\\Microsoft\.NET\\Framework(64)?\\v[^\\]*\\MSBuild\.exe", re.IGNORECASE),
+            re.compile(r"[A-Za-z]:\\Windows\\Microsoft\.NET\\Framework(64)?\\v[^\\]*\\RegSvcs\.exe", re.IGNORECASE),
+            re.compile(r"[A-Za-z]:\\Windows\\Microsoft\.NET\\Framework(64)?\\v[^\\]*\\InstallUtil\.exe", re.IGNORECASE),
         ]
-        self.sname = str()
-        self.dname = str()
+        # The copy: what it is one of, in lower case both. Another copy made later hides none
+        self.copies = dict()
 
     def on_call(self, call, process):
         if call["api"].startswith("CopyFile"):
-            self.sname = self.get_argument(call, "ExistingFileName")
-            if self.sname:
-                for tool in self.devtools:
-                    if re.search(tool, self.sname.lower()):
-                        self.dname = self.get_argument(call, "NewFileName")
+            sname = self.get_argument(call, "ExistingFileName") or ""
+            dname = self.get_argument(call, "NewFileName")
+            if dname and any(re.search(tool, sname) for tool in self.devtools):
+                self.copies[dname.lower()] = sname.lower()
 
-        if call["api"] == "RegSetValueExA" or call["api"] == "RegSetValueExW":
-            buff = self.get_argument(call, "Buffer")
-            if buff and buff.lower() and self.dname.lower() and self.dname.lower() in buff.lower():
-                self.data.append({"copy": self.sname.lower() + " > " + self.dname.lower()})
+        if call["api"] in ("RegSetValueExA", "RegSetValueExW", "NtSetValueKey"):
+            buff = (self.get_argument(call, "Buffer") or "").lower()
+            copy = next((copy for copy in self.copies if copy in buff), None)
+            if copy:
+                self.data.append({"copy": self.copies[copy] + " > " + copy})
                 fname = self.get_argument(call, "FullName")
                 if fname:
                     self.data.append({"regkey": fname})
@@ -87,43 +87,46 @@ class SpwansDotNetDevUtiliy(Signature):
     def __init__(self, *args, **kwargs):
         Signature.__init__(self, *args, **kwargs)
         self.devtools = [
-            re.compile(r"[A-Za-z]:\\Windows\\Microsoft\\\.NET\\Framework\\v.*\\RegAsm\.exe", re.IGNORECASE),
-            re.compile(r"[A-Za-z]:\\Windows\\Microsoft\\\.NET\\Framework\\v.*\\MSBuild\.exe", re.IGNORECASE),
-            re.compile(r"[A-Za-z]:\\Windows\\Microsoft\\\.NET\\Framework\\v.*\\RegSvcs\.exe", re.IGNORECASE),
-            re.compile(r"[A-Za-z]:\\Windows\\Microsoft\\\.NET\\Framework\\v.*\\InstallUtil\.exe", re.IGNORECASE),
-            re.compile(r"[A-Za-z]:\\Windows\\Microsoft\\\.NET\\Framework\\v.*\\mscorsvw\.exe", re.IGNORECASE),
-            re.compile(r"[A-Z]:\\Windows\\Microsoft\\\.NET\\Framework\\v.*\\CasPol\.exe", re.IGNORECASE),
-            re.compile(r"[A-Z]:\\Windows\\Microsoft\\\.NET\\Framework\\v.*\\MSBuild\.exe", re.IGNORECASE),
-            re.compile(r"[A-Za-z]:\\Windows\\Microsoft\\\.NET\\Framework\\v.*\\AppLaunch\.exe", re.IGNORECASE),
-            re.compile(r"[A-Za-z]:\\Windows\\Microsoft\\\.NET\\Framework\\v.*\\aspnet_regbrowsers\.exe", re.IGNORECASE),
-            re.compile(r"[A-Za-z]:\\Windows\\Microsoft\\\.NET\\Framework\\v.*\\ilasm.exe", re.IGNORECASE),
+            re.compile(r"[A-Za-z]:\\Windows\\Microsoft\.NET\\Framework(64)?\\v[^\\]*\\RegAsm\.exe", re.IGNORECASE),
+            re.compile(r"[A-Za-z]:\\Windows\\Microsoft\.NET\\Framework(64)?\\v[^\\]*\\MSBuild\.exe", re.IGNORECASE),
+            re.compile(r"[A-Za-z]:\\Windows\\Microsoft\.NET\\Framework(64)?\\v[^\\]*\\RegSvcs\.exe", re.IGNORECASE),
+            re.compile(r"[A-Za-z]:\\Windows\\Microsoft\.NET\\Framework(64)?\\v[^\\]*\\InstallUtil\.exe", re.IGNORECASE),
+            re.compile(r"[A-Za-z]:\\Windows\\Microsoft\.NET\\Framework(64)?\\v[^\\]*\\mscorsvw\.exe", re.IGNORECASE),
+            re.compile(r"[A-Z]:\\Windows\\Microsoft\.NET\\Framework(64)?\\v[^\\]*\\CasPol\.exe", re.IGNORECASE),
+            re.compile(r"[A-Z]:\\Windows\\Microsoft\.NET\\Framework(64)?\\v[^\\]*\\MSBuild\.exe", re.IGNORECASE),
+            re.compile(r"[A-Za-z]:\\Windows\\Microsoft\.NET\\Framework(64)?\\v[^\\]*\\AppLaunch\.exe", re.IGNORECASE),
+            re.compile(r"[A-Za-z]:\\Windows\\Microsoft\.NET\\Framework(64)?\\v[^\\]*\\aspnet_regbrowsers\.exe", re.IGNORECASE),
+            re.compile(r"[A-Za-z]:\\Windows\\Microsoft\.NET\\Framework(64)?\\v[^\\]*\\ilasm.exe", re.IGNORECASE),
         ]
-        self.sname = str()
-        self.dname = str()
+        # The copy: what it is one of, in lower case both. Another copy made later hides none
+        self.copies = dict()
         self.executecopy = False
 
     def on_call(self, call, process):
         if call["api"].startswith("CopyFile"):
-            self.sname = self.get_argument(call, "ExistingFileName")
-            if self.sname:
-                for tool in self.devtools:
-                    if re.search(tool, self.sname.lower()):
-                        self.dname = self.get_argument(call, "NewFileName")
+            sname = self.get_argument(call, "ExistingFileName") or ""
+            dname = self.get_argument(call, "NewFileName")
+            if dname and any(re.search(tool, sname) for tool in self.devtools):
+                self.copies[dname.lower()] = sname.lower()
 
         if (
             call["api"] == "CreateProcessInternalA"
             or call["api"] == "CreateProcessInternalW"
             or call["api"] == "NtCreateUserProcess"
         ):
-            cmdline = self.get_argument(call, "CommandLine").lower()
+            # What compiles for .NET starts mscorsvw.exe itself
+            if self.is_installed_program(process, ("ngen.exe", "mscorsvw.exe", "ngentask.exe")):
+                return
+            cmdline = (self.get_argument(call, "CommandLine") or "").lower()
             appname = self.get_argument(call, "ApplicationName")
             if cmdline:
                 creation_flags = self.get_argument(call, "CreationFlags")
                 if creation_flags is None:
                     return
                 flags = int(creation_flags, 16)
-                # CREATE_SUSPENDED or CREATE_SUSPENDED|CREATE_NO_WINDOW
-                if flags & 0x4 or flags & 0x08000004:
+                # CREATE_SUSPENDED. Without a window alone is how an installer registers its assembly
+                if flags & 0x4:
+                    copy = next((copy for copy in self.copies if copy in cmdline), None)
                     for tool in self.devtools:
                         if "{path}" in cmdline:
                             appname = self.get_argument(call, "ApplicationName")
@@ -133,11 +136,11 @@ class SpwansDotNetDevUtiliy(Signature):
                                     self.data.append({"process": procname + " > " + appname})
                                     if self.pid:
                                         self.mark_call()
-                        elif self.dname and self.dname.lower() in cmdline:
+                        elif copy:
                             self.executecopy = True
                             procname = process["process_name"]
-                            self.data.append({"copy": self.sname.lower() + " > " + self.dname.lower()})
-                            self.data.append({"process": procname + " > " + self.dname.lower()})
+                            self.data.append({"copy": self.copies[copy] + " > " + copy})
+                            self.data.append({"process": procname + " > " + copy})
                             if self.pid:
                                 self.mark_call()
                         elif re.search(tool, cmdline):
@@ -151,8 +154,8 @@ class SpwansDotNetDevUtiliy(Signature):
             # Handle cases were CommandLine is null
             elif appname:
                 flags = int(self.get_argument(call, "CreationFlags"), 16)
-                # CREATE_SUSPENDED or CREATE_SUSPENDED|CREATE_NO_WINDOW
-                if flags & 0x4 or flags & 0x08000004:
+                # CREATE_SUSPENDED. Without a window alone is how an installer registers its assembly
+                if flags & 0x4:
                     for tool in self.devtools:
                         if re.search(tool, appname):
                             procname = process["process_name"]
