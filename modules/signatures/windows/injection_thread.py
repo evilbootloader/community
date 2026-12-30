@@ -15,6 +15,8 @@
 
 from lib.cuckoo.common.abstracts import Signature
 
+from modules.signatures.windows_memory import CRASH_REPORTERS, WRITES, Creations, done, instance, mark, named, number, target_of
+
 
 class ThreadManipulationRemoteProcess(Signature):
     name = "resumethread_remote_process"
@@ -26,34 +28,45 @@ class ThreadManipulationRemoteProcess(Signature):
     evented = True
     ttps = ["T1055"]  # MITRE v6,7,8
 
-    filter_apinames = set(["NtResumeThread"])
+    # What changes a process before a thread of it is let run
+    CHANGES = WRITES | {"NtMapViewOfSection", "NtUnmapViewOfSection", "NtSetContextThread"}
+    filter_apinames = {"NtResumeThread"} | CHANGES | Creations.CALLS
 
     def __init__(self, *args, **kwargs):
         Signature.__init__(self, *args, **kwargs)
-        self.ret = False
-        self.sourcepid = []
-        self.targetpid = []
+        self.pairs = set()
+        self.changed = set()
+        self.creations = Creations()
 
     def on_call(self, call, process):
-        procid = int(self.get_argument(call, "ProcessId"))
-        processid = process["process_id"]
+        thread = call["api"] in ("NtResumeThread", "NtSetContextThread")
+        self._resumed(self.creations.calls(self, call, process, thread))
 
-        if procid != processid:
-            if processid not in self.sourcepid and procid not in self.targetpid:
-                pname = process["process_name"].lower()
-                self.sourcepid.append(processid)
-                self.targetpid.append(procid)
+    def _resumed(self, calls):
+        for process, target, tid, api, where in calls:
+            pair = instance(process), target
+            if api in self.CHANGES:
+                self.changed.add(pair)
+                continue
+            # Every program that starts another resumes its first thread, some
+            # of them after they have put it in a job or given it a token
+            if pair not in self.changed and self.creations.is_first_thread(target, tid):
+                continue
+            if self.is_installed_program(process, CRASH_REPORTERS):
+                continue
+            if pair not in self.pairs:
+                self.pairs.add(pair)
                 self.data.append(
                     {
-                        "thread_resumed": "Process %s with process ID %s resumed a thread in another process with the process ID %s"
-                        % (pname, processid, procid)
+                        "thread_resumed": "Process %s with process ID %s resumed a thread in another process, %s"
+                        % (process["process_name"].lower(), process["process_id"], named(self, target))
                     }
                 )
-            self.mark_call()
-            self.ret = True
+            mark(self, where)
 
     def on_complete(self):
-        return self.ret
+        self._resumed(self.creations.rest())
+        return bool(self.pairs)
 
 
 class ApcInjection(Signature):
@@ -68,7 +81,7 @@ class ApcInjection(Signature):
     ttps = ["T1055", "T1055.004"]
     mbcs = ["E1055", "E1055.004"]
 
-    filter_apinames = {"NtQueueApcThread", "QueueUserAPC"}
+    filter_apinames = {"NtQueueApcThread", "NtQueueApcThreadEx", "NtQueueApcThreadEx2", "QueueUserAPC"}
 
     def __init__(self, *args, **kwargs):
         Signature.__init__(self, *args, **kwargs)
@@ -76,23 +89,15 @@ class ApcInjection(Signature):
         self.apc_targets = set()
 
     def on_call(self, call, process):
-        if call["api"] == "NtQueueApcThread":
-            target_thread = self.get_argument(call, "ThreadId")
-            apc_routine = self.get_argument(call, "ApcRoutine")
-        else:
-            target_thread = self.get_argument(call, "ThreadHandle")
-            apc_routine = self.get_argument(call, "pfnAPC")
-        if target_thread and apc_routine:
-            pid = process.get("process_id")
-            targetpid_str = self.get_argument(call, "ProcessId")
-
-            if targetpid_str and int(apc_routine, 16) != 0:
-                targetpid = int(targetpid_str)
-                if pid != targetpid:
-                    if target_thread not in self.apc_targets:
-                        self.apc_targets.add(target_thread)
-                        self.mark_call()
-                        self.ret = True
+        target = target_of(self, call, process, thread=True)
+        apc_routine = self.get_argument(call, "ApcRoutine") or self.get_argument(call, "pfnAPC")
+        # A handle nobody can name may be of a thread of the caller's own
+        if isinstance(target, int) and target != process["process_id"] and number(apc_routine) and done(call):
+            target_thread = instance(process), target, self.get_argument(call, "ThreadId")
+            if target_thread not in self.apc_targets:
+                self.apc_targets.add(target_thread)
+                self.mark_call()
+                self.ret = True
 
     def on_complete(self):
         return self.ret

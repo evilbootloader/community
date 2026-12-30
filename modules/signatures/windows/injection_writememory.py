@@ -15,6 +15,8 @@
 
 from lib.cuckoo.common.abstracts import Signature
 
+from modules.signatures.windows_memory import WRITES, Creations, done, instance, mark, named, target_of
+
 
 class InjectionWriteRemoteProcess(Signature):
     name = "injection_write_process"
@@ -26,33 +28,31 @@ class InjectionWriteRemoteProcess(Signature):
     evented = True
     ttps = ["T1055"]  # MITRE v6,7,8
 
-    filter_apinames = set(["NtWow64WriteVirtualMemory64", "WriteProcessMemory", "NtWriteVirtualMemory"])
+    filter_apinames = WRITES | Creations.CALLS
 
     def __init__(self, *args, **kwargs):
         Signature.__init__(self, *args, **kwargs)
-        self.ret = False
-        self.sourcepids = []
-        self.targethandles = []
+        self.pairs = set()
+        self.creations = Creations()
 
     def on_call(self, call, process):
-        prochandle = self.get_argument(call, "ProcessHandle")
-        if prochandle not in ("0x00000000", "0x0000000000000000", "0xffffffff", "0xffffffffffffffff"):
-            pname = process["process_name"].lower()
-            processid = process["process_id"]
-            if processid not in self.sourcepids and prochandle not in self.targethandles:
+        self._wrote(self.creations.calls(self, call, process))
+
+    def _wrote(self, calls):
+        for process, target, _, _, where in calls:
+            if (instance(process), target) not in self.pairs:
+                self.pairs.add((instance(process), target))
                 self.data.append(
                     {
-                        "write_memory": "Process %s with process ID %s wrote to the memory of process handle %s"
-                        % (pname, processid, prochandle)
+                        "write_memory": "Process %s with process ID %s wrote to the memory of process %s"
+                        % (process["process_name"].lower(), process["process_id"], named(self, target))
                     }
                 )
-                self.sourcepids.append(processid)
-                self.targethandles.append(prochandle)
-            self.mark_call()
-            self.ret = True
+            mark(self, where)
 
     def on_complete(self):
-        return self.ret
+        self._wrote(self.creations.rest())
+        return bool(self.pairs)
 
 
 class InjectionWriteEXEProcess(Signature):
@@ -69,30 +69,23 @@ class InjectionWriteEXEProcess(Signature):
 
     def __init__(self, *args, **kwargs):
         Signature.__init__(self, *args, **kwargs)
-        self.ret = False
-        self.handles = []
-        self.sourcepids = []
-        self.targethandles = []
+        self.pairs = set()
 
     def on_call(self, call, process):
-        prochandle = self.get_argument(call, "ProcessHandle")
-        if prochandle not in ("0x00000000", "0x0000000000000000", "0xffffffff", "0xffffffffffffffff"):
-            if self.get_argument(call, "Buffer").startswith("MZ") or prochandle in self.handles:
-                pname = process["process_name"].lower()
-                processid = process["process_id"]
-                if prochandle not in self.handles:
-                    self.handles.append(prochandle)
-                if processid not in self.sourcepids and prochandle not in self.targethandles:
-                    self.data.append(
-                        {
-                            "write_exe_memory": "Process %s with process ID %s wrote an executable to the process handle %s"
-                            % (pname, processid, prochandle)
-                        }
-                    )
-                    self.sourcepids.append(processid)
-                    self.targethandles.append(prochandle)
-                self.mark_call()
-                self.ret = True
+        target = target_of(self, call, process)
+        if target in (None, process["process_id"]) or not done(call):
+            return
+        pair = instance(process), target
+        if (self.get_argument(call, "Buffer") or "").startswith("MZ") or pair in self.pairs:
+            if pair not in self.pairs:
+                self.pairs.add(pair)
+                self.data.append(
+                    {
+                        "write_exe_memory": "Process %s with process ID %s wrote an executable to the process %s"
+                        % (process["process_name"].lower(), process["process_id"], named(self, target))
+                    }
+                )
+            self.mark_call()
 
     def on_complete(self):
-        return self.ret
+        return bool(self.pairs)
