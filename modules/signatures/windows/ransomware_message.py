@@ -124,76 +124,75 @@ class RansomwareMessage(Signature):
             "your network",
         ]
 
-        indicators_lower = [i.lower() for i in self.indicators]
-        pattern_str = "|".join(re.escape(i) for i in indicators_lower)
-        self.regex = re.compile(pattern_str)
+        # Words that the documents of ordinary programs have together: an archiver
+        # encrypts with AES-256, a library has a private key and a payment
+        self.documentation = re.compile(r"[ad]es|rsa|[de]n?crypt|key|code|payment|victim|kit$|i(?:d|dentifier)$|attention|system")
+
+        self.regex = re.compile("|".join(re.escape(i.lower()) for i in self.indicators))
+        self.notes = {}  # {file: what is known of its text}
+
+    @staticmethod
+    def _is_target_path(path):
+        path = re.sub(r"^\\(?:\?\?|\\\.)\\", "", path.lower())
+        # The documentation of what is installed, and what an installer unpacks to show
+        if re.match(r"[a-z]:\\(?:program files(?: \(x86\))?|users\\[^\\]+\\appdata\\local\\temp)\\", path):
+            return False
+        return (
+            # A disk or a volume, not a file on one
+            re.match(r"physicaldrive\d+$|[a-z]:$|\\device\\harddisk(?:\d+\\|volume\d+\\?$)", path)
+            or path.endswith((".txt", ".html", ".hta", ".rtf"))
+            or any(word in path for word in ("readme", "read_me", "read-me", "decrypt"))
+        )
+
+    def _is_note(self, path, text):
+        """Whether `text`, the next piece that is written to `path`, makes a note of what was written there."""
+        note = self.notes.setdefault(path, {"words": set(), "length": 0, "tail": "", "beginning": ""})
+        text = text.replace("\x00", "")  # UTF-16
+        note["length"] += len(text)
+        note["beginning"] += text[: 2000 - len(note["beginning"])]
+        text = note["tail"] + text.lower()
+        note["words"].update(self.regex.findall(text))
+        # A word can begin in this piece and end in the next
+        note["tail"] = text[-40:]
+        if len(self.notes) > 256:
+            self.notes.pop(next(iter(self.notes)))
+        words = note["words"]
+        return note["length"] >= 128 and len(words) > 1 and any(not self.documentation.search(word) for word in words)
 
     def on_call(self, call, process):
         filepath = self.get_argument(call, "HandleName") or self.get_argument(call, "FileName")
-
-        if not filepath:
-            return
-
-        filepath_lower = filepath.lower()
-
-        is_target_path = (
-            filepath_lower == "\\??\\physicaldrive0"
-            or filepath_lower.startswith(r"\\device\\harddisk")
-            or filepath_lower.endswith((".txt", ".html", ".hta", ".rtf"))
-            or "readme" in filepath_lower
-            or "read_me" in filepath_lower
-            or "decrypt" in filepath_lower
-        )
-
-        if not is_target_path:
+        if not filepath or not self._is_target_path(filepath):
             return
 
         buff = self.get_raw_argument(call, "Buffer")
         if buff:
             if isinstance(buff, (bytes, bytearray)):
                 buff = buff.decode("utf-8", errors="replace")
-            if len(buff) >= 128:
-                buff_lower = buff.lower()
-                matches = set(self.regex.findall(buff_lower))
-                if len(matches) > 1:
-                    self.data.append({"ransom_note": filepath})
-                    self.data.append({"beginning_of_ransom_message": buff[:2000]})
-                    if self.pid:
-                        self.mark_call()
-                    self.ret = True
+            if self._is_note(filepath, buff):
+                self.data.append({"ransom_note": filepath})
+                self.data.append({"beginning_of_ransom_message": self.notes.pop(filepath)["beginning"]})
+                if self.pid:
+                    self.mark_call()
+                self.ret = True
 
     def on_complete(self):
-        if not self.ret and "dropped" in self.results:
-            for dropped in self.results["dropped"]:
-
-                raw_name = dropped.get("name", "")
-                if isinstance(raw_name, list) and len(raw_name) > 0:
-                    filename = str(raw_name[0]).lower()
-                else:
-                    filename = str(raw_name).lower()
-
-                if (
-                    filename.endswith((".txt", ".html", ".hta", ".rtf"))
-                    or "read_me" in filename
-                    or "readme" in filename
-                    or "read-me" in filename
-                ):
-                    filedata = dropped.get("data")
-
-                    if isinstance(filedata, (bytes, bytearray)):
-                        filedata = filedata.decode("utf-8", errors="replace")
-                    elif not isinstance(filedata, str):
-                        filedata = str(filedata) if filedata else ""
-
-                    if filedata and len(filedata) >= 128:
-                        filedata_lower = filedata.lower()
-                        matches = set(self.regex.findall(filedata_lower))
-
-                        if len(matches) > 1:
-                            self.data.append({"ransom_note": filename})
-                            self.data.append({"beginning_of_ransom_message": filedata[:2000]})
-                            self.ret = True
-                            break
+        # A note that no call shows the text of (a mapped file, a system call of
+        # the sample's own) is in the copy of the file
+        if not self.ret:
+            for dropped in self.results.get("dropped") or []:
+                name = next((p for p in dropped.get("guest_paths") or [] if self._is_target_path(p)), None)
+                if name and dropped.get("path"):
+                    try:
+                        with open(dropped["path"], "rb") as copy:
+                            text = copy.read(65536).decode("utf-8", errors="replace")
+                    except OSError:
+                        continue
+                    self.notes.clear()
+                    if self._is_note(name, text):
+                        self.data.append({"ransom_note": name})
+                        self.data.append({"beginning_of_ransom_message": self.notes[name]["beginning"]})
+                        self.ret = True
+                        break
 
         return self.ret
 
