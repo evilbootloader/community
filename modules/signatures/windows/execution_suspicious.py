@@ -33,17 +33,21 @@ class ProcessCreationSuspiciousLocation(Signature):
         self.ret = False
         self.ignore_proc_list = []
         self.suspicious_paths = [
-            "\\AppData\\Roaming\\",
-            "\\AppData\\Local\\Temp\\",
+            "\\appdata\\roaming\\",
+            "\\appdata\\local\\temp\\",
         ]
 
     def on_call(self, call, process):
         pname = process["process_name"].lower()
         if pname not in self.ignore_proc_list:
-            appname = self.get_argument(call, "ApplicationName")
-            cmdline = self.get_argument(call, "CommandLine")
+            cmdline = self.get_argument(call, "CommandLine") or ""
+            # The file that ran, or what the caller named: without an
+            # ApplicationName it is the first word of the command
+            appname = self.get_argument(call, "ImagePathName") or self.get_argument(call, "ApplicationName")
+            if not appname:
+                appname = cmdline[1:].partition('"')[0] if cmdline.startswith('"') else cmdline.partition(" ")[0]
             for suspiciouspath in self.suspicious_paths:
-                if suspiciouspath in appname:
+                if suspiciouspath in appname.lower():
                     self.ret = True
                     self.data.append({"file": appname})
                     self.data.append({"command": cmdline})
