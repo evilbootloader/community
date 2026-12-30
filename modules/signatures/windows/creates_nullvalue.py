@@ -42,7 +42,8 @@ class CreatesNullValue(Signature):
     def on_call(self, call, process):
         # A NUL in a counted name is printed as its symbol
         keyname = self.get_argument(call, "FullName") or ""
-        if "\u2400" in keyname:
+        # The syscall plugin's record of the same call has the value's name without its key
+        if "\u2400" in keyname and "\\" in keyname:
             self.regkeyvals.add(keyname)
             if self.pid:
                 self.mark_call()
