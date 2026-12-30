@@ -47,7 +47,7 @@ class IPC_NamedPipe(Signature):
                         self.mark_call()
 
             elif call["api"] == "NtReadFile" or call["api"] == "NtWriteFile":
-                handle = self.get_argument(call, "HandleName")
+                handle = self.get_argument(call, "HandleName") or ""
                 # Here we need to handle the case where a child process
                 # creates the pipe. We'd prefer to just add the pipe when it's
                 # it's created, however cuckoo only sees API logs one process
