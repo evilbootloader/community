@@ -85,7 +85,8 @@ class PowershellCommandSuspicious(Signature):
             lower = cmdline.lower()
             if "powershell" in lower:
                 for command in commands:
-                    if command in lower:
+                    # base64 as it is written, the rest in any letter case
+                    if command in (lower if command.islower() else cmdline):
                         ret = True
                         self.data.append({"command": cmdline})
                         break
@@ -160,7 +161,8 @@ class PowershellRenamed(Signature):
             lower = cmdline.lower()
             if "powershell" not in lower:
                 for command in commands:
-                    if command in lower:
+                    # base64 as it is written, the rest in any letter case
+                    if command in (lower if command.islower() else cmdline):
                         ret = True
                         self.data.append({"command": cmdline})
                         break
@@ -250,7 +252,8 @@ class PowershellReversed(Signature):
         for cmdline in cmdlines:
             lower = cmdline.lower()
             for command in commands:
-                if command[::-1] in lower:
+                # (reversed, a short one is in ordinary words: `e-` in e-mail, `pon-` in coupon-app)
+                if len(command) > 5 and command[::-1] in (lower if command.islower() else cmdline):
                     ret = True
                     self.data.append({"command": cmdline})
                     break
@@ -281,7 +284,7 @@ class PowershellVariableObfuscation(Signature):
         for cmdline in cmdlines:
             lower = cmdline.lower()
             if "powershell" in lower:
-                if re.search("\$[^env=]*=.*\$[^env=]*=", lower):
+                if len(re.findall(r"\$[^env=$]*=", lower)) > 1:
                     ret = True
                     self.data.append({"command": cmdline})
 

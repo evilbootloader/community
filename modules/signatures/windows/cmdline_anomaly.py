@@ -18,6 +18,12 @@ from lib.cuckoo.common.abstracts import Signature
 from modules.signatures.utils import re
 
 
+def _switches(command):
+    """The letters of the switches that cmd.exe is given in a command: up to /c, /k or /r, after which comes what it runs."""
+    shell = re.match(r'\s*"?(?:[^"]*[\\/])?cmd(?:\.exe)?"?((?:\s*/[abdefqstuv][^\s/"]*)*\s*(?:/[ckr])?)', command.lower())
+    return set(re.findall(r"/(v(?=:off)|[a-z])", shell.group(1).replace("/v:off", ""))) if shell else set()
+
+
 class CmdlineObfuscation(Signature):
     name = "cmdline_obfuscation"
     description = "Appears to use command line obfuscation"
@@ -88,7 +94,7 @@ class CmdlineSwitches(Signature):
         ret = False
         cmdlines = self.results.get("behavior", {}).get("summary", {}).get("executed_commands", [])
         for cmdline in cmdlines:
-            if "cmd" in cmdline.lower() and ("/V" in cmdline or "\V" in cmdline):
+            if "v" in _switches(cmdline):
                 ret = True
                 self.data.append({"command": cmdline})
 
@@ -99,6 +105,7 @@ class CmdlineTerminate(Signature):
     name = "cmdline_terminate"
     description = "Executed a command line with /C or /R argument to terminate command shell on completion which can be used to hide execution"
     severity = 1
+    confidence = 20  # what installers and scripts do as well
     categories = ["command"]
     authors = ["Kevin Ross"]
     minimum = "1.3"
@@ -110,7 +117,7 @@ class CmdlineTerminate(Signature):
         ret = False
         cmdlines = self.results.get("behavior", {}).get("summary", {}).get("executed_commands", [])
         for cmdline in cmdlines:
-            if "cmd" in cmdline.lower() and ("/C" in cmdline or "\C" in cmdline or "/R" in cmdline or "\R" in cmdline):
+            if _switches(cmdline) & {"c", "r"}:
                 ret = True
                 self.data.append({"command": cmdline})
 
@@ -241,7 +248,7 @@ class PowershellRenamedCommandLine(Signature):
         cmdlines = self.results.get("behavior", {}).get("summary", {}).get("executed_commands", [])
         for cmdline in cmdlines:
             if "powershell" in cmdline.lower() and not cmdline.lower().startswith("powershell"):
-                if re.findall("=\W+powershell", cmdline.lower()):
+                if re.search(r"=[^\w=]+powershell", cmdline.lower()):
                     ret = True
                     self.data.append({"command": cmdline})
 
