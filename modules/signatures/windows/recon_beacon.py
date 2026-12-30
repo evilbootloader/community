@@ -13,6 +13,8 @@
 # You should have received a copy of the GNU General Public License
 # along with this program.  If not, see <http://www.gnu.org/licenses/>.
 
+import re
+
 from lib.cuckoo.common.abstracts import Signature
 
 
@@ -30,47 +32,48 @@ class Recon_Beacon(Signature):
     mbcs = ["OB0004", "B0030", "OB0007", "E1082"]
     mbcs += ["OC0006", "C0002"]  # micro-behaviour
 
-    filter_apinames = set(["HttpSendRequestA", "HttpOpenRequestA"])
+    # Where in a call what is sent is: a path, a body, headers
+    SENT = ("Path", "PostData", "ObjectName", "Optional", "Headers")
+    # A name of an account that says nothing: as a word it is in any program's requests, `/user/login`
+    COMMON = {"admin", "administrator", "default", "guest", "home", "owner", "pc", "public", "root", "system", "test", "user", "users"}
+
+    filter_apinames = {
+        "HttpOpenRequestA",
+        "HttpOpenRequestW",
+        "HttpSendRequestA",
+        "HttpSendRequestW",
+        "WinHttpOpenRequest",
+        "WinHttpSendRequest",
+    }
 
     def __init__(self, *args, **kwargs):
         Signature.__init__(self, *args, **kwargs)
-        self.proclogs = dict()
+        self.ret = False
+        self.names = None
 
     def on_call(self, call, process):
-        if call["api"] == "HttpSendRequestA":
-            buf = self.get_argument(call, "PostData")
-            if buf:
-                if process["process_name"] not in self.proclogs:
-                    self.proclogs[process["process_name"]] = set()
-                self.proclogs[process["process_name"]].add(buf)
-                if self.pid:
-                    self.mark_call()
-
-        elif call["api"] == "HttpOpenRequestA":
-            buf = self.get_argument(call, "Path")
-            if buf:
-                if process["process_name"] not in self.proclogs:
-                    self.proclogs[process["process_name"]] = set()
-                self.proclogs[process["process_name"]].add(buf)
+        if self.names is None:
+            initproc = self.get_initial_process()
+            names = [self.get_environ_entry(initproc, name) or "" for name in ("ComputerName", "UserName")]
+            names = [name for name in names if name and name.lower() not in self.COMMON]
+            # As a word of its own: DESKTOP-1 is not in DESKTOP-10
+            self.names = (
+                re.compile("(?<![a-z0-9])(?:%s)(?![a-z0-9])" % "|".join(re.escape(name) for name in names), re.IGNORECASE)
+                if names
+                else False
+            )
+        if not self.names:
+            return
+        for name in self.SENT:
+            # UTF-16 as well
+            sent = str(self.get_argument(call, name) or "").replace("\0", "")
+            if self.names.search(sent):
+                self.ret = True
+                beacon = {"Beacon": "%s: %s" % (process["process_name"], sent)}
+                if beacon not in self.data:
+                    self.data.append(beacon)
                 if self.pid:
                     self.mark_call()
 
     def on_complete(self):
-        ret = False
-        # should perhaps check for any observed username, not just that of the initial process
-        initproc = self.get_initial_process()
-        uname = self.get_environ_entry(initproc, "UserName")
-        cname = self.get_environ_entry(initproc, "ComputerName")
-        if uname:
-            uname = uname.lower()
-        if cname:
-            cname = cname.lower()
-
-        if self.proclogs and cname and uname:
-            for proc in self.proclogs:
-                for beacon in self.proclogs[proc]:
-                    if cname in beacon.lower() or uname in beacon.lower():
-                        self.data.append({"Beacon": proc + ": " + beacon})
-                        ret = True
-
-        return ret
+        return self.ret
