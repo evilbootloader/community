@@ -23,6 +23,8 @@ class move_file_on_reboot(Signature):
     name = "move_file_on_reboot"
     description = "Scheduled file move on reboot detected"
     severity = 1
+    # Installers do this every day, and above 70 the category alone counts as malicious
+    confidence = 50
     categories = ["malware"]
     authors = ["redsand"]
     minimum = "1.3"
@@ -33,9 +35,8 @@ class move_file_on_reboot(Signature):
 
     def on_call(self, call, process):
         if (
-            call["api"] == "MoveFileWithProgressTransactedW"
-            or call["api"] == "MoveFileWithProgressTransactedA"
-            and self.get_raw_argument(call, "Flags") == MOVEFILE_DELAY_UNTIL_REBOOT
+            call["api"] in ("MoveFileWithProgressTransactedW", "MoveFileWithProgressTransactedA")
+            and int(self.get_argument(call, "Flags") or "0", 0) & MOVEFILE_DELAY_UNTIL_REBOOT
         ):
             # Filter out noise such as renaming C:\\Users\\Bubba\\AppData\\Local\\Microsoft\\Windows\\Explorer\\iconcache_wide_alternate.db ...
             # C:\\Users\\Bubba\\AppData\\Local\\Microsoft\\Windows\\Explorer\\IconCacheToDelete\\icn30DD.tmp
@@ -44,10 +45,12 @@ class move_file_on_reboot(Signature):
             if (
                 existingname
                 and newname
-                and not existingname.find("\\AppData\\Local\\Microsoft\\Windows\\Explorer\\iconcache_")
-                and not newname.find("\\AppData\\Local\\Microsoft\\Windows\\Explorer\\IconCacheToDelete\\")
+                and not (
+                    "\\AppData\\Local\\Microsoft\\Windows\\Explorer\\iconcache_" in existingname
+                    and "\\AppData\\Local\\Microsoft\\Windows\\Explorer\\IconCacheToDelete\\" in newname
+                )
             ):
                 self.data.append({"File Move on Reboot": "Old: %s -> New: %s" % (existingname, newname)})
-                return True
                 if self.pid:
                     self.mark_call()
+                return True

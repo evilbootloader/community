@@ -404,7 +404,8 @@ class StoreExecutableRegistry(Signature):
                 and guests_own(self, process, "c:\\program files (x86)\\schneider electric\\software update\\softwareupdate.exe")
             ):
                 buf = self.get_argument(call, "Buffer")
-                if buf and buf.startswith("MZ\\x90\\x00") and int(bufLen) >= 100:
+                # REG_BINARY is printed as its bytes, two digits each
+                if buf and buf.lower().startswith(("mz\\x90\\x00", "4d 5a 90 00")) and int(bufLen or (len(buf) + 1) // 3) >= 100:
                     if self.pid:
                         self.mark_call()
                     return True
@@ -448,7 +449,7 @@ class IPAddressDiscoveryViaTrustedProgram(Signature):
         "https://github.com/elastic/protections-artifacts/blob/main/behavior/rules/windows/discovery_external_ip_address_discovery_via_a_trusted_program.toml"
     ]
 
-    filter_apinames = set(["InternetOpenUrlA"])
+    filter_apinames = set(["InternetOpenUrlA", "InternetOpenUrlW"])
 
     def __init__(self, *args, **kwargs):
         Signature.__init__(self, *args, **kwargs)
@@ -477,7 +478,7 @@ class IPAddressDiscoveryViaTrustedProgram(Signature):
             "ipinfo.io",
             "checkip.amazonaws.com",
             "wtfismyip.com",
-            "iplogger.*",
+            "iplogger.",
             "freegeoip.net",
             "freegeoip.app",
             "ipinfo.io",
@@ -486,8 +487,8 @@ class IPAddressDiscoveryViaTrustedProgram(Signature):
             "www.geoplugin.net",
             "api64.ipify.org",
             "ip4.seeip.org",
-            "*.geojs.io",
-            "*portmap.io",
+            ".geojs.io",
+            "portmap.io",
             "api.2ip.ua",
             "api.db-ip.com",
             "geolocation-db.com",
@@ -519,14 +520,16 @@ class IPAddressDiscoveryViaTrustedProgram(Signature):
 
     def on_call(self, call, process):
         if any(proc in process["process_name"].lower() for proc in self.trustedNames):
-            if call["api"] == "InternetOpenUrlA":
+            if call["api"] in ("InternetOpenUrlA", "InternetOpenUrlW"):
                 url = self.get_argument(call, "URL")
                 if url:
+                    # The host alone: another address can have the name in what it asks for
+                    host = url.lower().partition("://")[2].partition("/")[0]
                     for domain in self.domains:
-                        if domain in url:
-                            return True
+                        if domain in host:
                             if self.pid:
                                 self.mark_call()
+                            return True
 
 
 class MountCopyToWebDavShare(Signature):

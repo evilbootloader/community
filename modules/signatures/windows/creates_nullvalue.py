@@ -31,6 +31,8 @@ class CreatesNullValue(Signature):
     mbcs += ["OC0008", "C0036"]  # micro-behaviour
 
     filter_apinames = set(["NtSetValueKey", "NtCreateKey"])
+    # The name is the kernel's, and a call made past the API is there as well
+    kernel_calls = True
 
     def __init__(self, *args, **kwargs):
         Signature.__init__(self, *args, **kwargs)
@@ -38,20 +40,13 @@ class CreatesNullValue(Signature):
         self.regkeyvals = set()
 
     def on_call(self, call, process):
-        if call["api"] == "NtCreateKey":
-            keyname = self.get_argument(call, "ObjectAttributes")
-            if "\\x00" in keyname:
-                self.regkeyvals.add(keyname)
-                if self.pid:
-                    self.mark_call()
-                self.saw_null = True
-        else:
-            valuename = self.get_argument(call, "ValueName")
-            if "\\x00" in valuename:
-                self.regkeyvals.add(self.get_argument(call, "FullName"))
-                if self.pid:
-                    self.mark_call()
-                self.saw_null = True
+        # A NUL in a counted name is printed as its symbol
+        keyname = self.get_argument(call, "FullName") or ""
+        if "\u2400" in keyname:
+            self.regkeyvals.add(keyname)
+            if self.pid:
+                self.mark_call()
+            self.saw_null = True
 
     def on_complete(self):
         if self.saw_null:
