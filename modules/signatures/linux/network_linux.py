@@ -497,7 +497,11 @@ class SocketBpfFilter(KernelSignature):
 
 
 class NetworkFlood(KernelSignature):
-    """Hundreds of sends to one host: a denial-of-service attack."""
+    """Hundreds of sends to one port of a host, or of datagrams to many of
+    its ports: a denial-of-service attack. An ordinary program sends much to
+    a server's port 443 (QUIC acknowledges what it gets with packets of its
+    own) and to its resolver: thousands of those. TCP is not added up over
+    the ports: an FTP client has a new one for each file."""
 
     name = "linux_network_flood"
     description = "Sends a flood of packets to one host (denial of service)"
@@ -506,6 +510,7 @@ class NetworkFlood(KernelSignature):
     ttps = ["T1498", "T1498.001"]
     filter_apinames = {"sock_sendmsg"}
     THRESHOLD = 500
+    BUSY = {53: 10000, 443: 10000}
 
     def __init__(self, *args, **kwargs):
         KernelSignature.__init__(self, *args, **kwargs)
@@ -513,15 +518,22 @@ class NetworkFlood(KernelSignature):
 
     def on_call(self, call, process):
         ep = endpoint(call)
-        if ep and ip_kind(ep[1]) in ("public", "private") and ep[2] not in (53, 443):
+        if ep and ip_kind(ep[1]) in ("public", "private"):
             key = (ep[1], ep[2], ep[0])
             self.sends[key] = self.sends.get(key, 0) + 1 + to_int(call.get("repeated") or 0)
         return None
 
     def on_complete(self):
+        hosts = {}
         for (ip, port, proto), count in sorted(self.sends.items(), key=lambda kv: -kv[1]):
-            if count >= self.THRESHOLD:
+            if count >= self.BUSY.get(port, self.THRESHOLD):
                 self.data.append({"target": "{}:{}".format(ip, port), "protocol": proto, "sends": count})
+            elif port not in self.BUSY and proto != "TCP":
+                ports, sends = hosts.get((ip, proto), (0, 0))
+                hosts[ip, proto] = ports + 1, sends + count
+        for (ip, proto), (ports, sends) in hosts.items():
+            if sends >= self.THRESHOLD:
+                self.data.append({"target": ip, "ports": ports, "protocol": proto, "sends": sends})
         return bool(self.data)
 
 
