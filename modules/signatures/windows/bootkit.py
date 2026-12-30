@@ -11,7 +11,8 @@ def names_a_file(path):
     """Whether what a handle is open on is a file, a pipe or another device:
     anything but a whole physical drive (\\Device\\Harddisk0\\DR0, which
     \\Device\\HarddiskVolume2\\a.txt begins like)."""
-    return bool(path) and not re.match(r"\\Device\\Harddisk\d+\\|\\\?\?\\PhysicalDrive\d+$", path, re.IGNORECASE)
+    return bool(path) and not re.match(
+        r"(\\\?\?\\GLOBALROOT)?\\Device\\Harddisk\d+\\|\\\?\?\\PhysicalDrive\d+$", path, re.IGNORECASE)
 
 
 class Bootkit(Signature):
@@ -70,7 +71,7 @@ class Bootkit(Signature):
             # FILE_WRITE_ACCESS or GENERIC_WRITE
             if (
                 filename
-                and (filename.lower() == "\\??\\physicaldrive0" or filename.lower().startswith(r"\\device\\harddisk"))
+                and not names_a_file(filename)
                 and access & 0x40000002
             ):
                 if handle not in self.handles:
@@ -81,8 +82,9 @@ class Bootkit(Signature):
                 handle = int(self.get_argument(call, "DeviceHandle"), 16)
             else:
                 handle = int(self.get_argument(call, "FileHandle"), 16)
-            # IOCTL_SCSI_PASS_THROUGH_DIRECT
-            if handle in self.handles and ioctl == 0x4D014:
+            # IOCTL_SCSI_PASS_THROUGH, IOCTL_SCSI_PASS_THROUGH_DIRECT,
+            # IOCTL_ATA_PASS_THROUGH, IOCTL_ATA_PASS_THROUGH_DIRECT
+            if handle in self.handles and ioctl in (0x4D004, 0x4D014, 0x4D02C, 0x4D030):
                 if self.pid:
                     self.mark_call()
                 return True
@@ -151,11 +153,11 @@ class PhysicalDriveAccess(Signature):
             0x00090020,  # FSCTL_DISMOUNT_VOLUME (Forces OS to drop handles for raw writing)
             0x00090018,  # FSCTL_LOCK_VOLUME (Locks volume for exclusive raw access)
             0x0056C00C,  # IOCTL_VOLUME_OFFLINE (Takes the volume offline)
-            0x00222408,  # IOCTL_SCSI_MINIPORT (Direct SCSI commands)
+            0x0004D008,  # IOCTL_SCSI_MINIPORT (Direct SCSI commands)
             0x0004D004,  # IOCTL_SCSI_PASS_THROUGH (Direct SCSI hardware commands)
             0x0004D014,  # IOCTL_SCSI_PASS_THROUGH_DIRECT (Direct SCSI memory mapping)
-            0x0004B028,  # IOCTL_ATA_PASS_THROUGH (Direct ATA hardware commands)
-            0x0004B02C,  # IOCTL_ATA_PASS_THROUGH_DIRECT (Direct ATA memory mapping)
+            0x0004D02C,  # IOCTL_ATA_PASS_THROUGH (Direct ATA hardware commands)
+            0x0004D030,  # IOCTL_ATA_PASS_THROUGH_DIRECT (Direct ATA memory mapping)
         }
 
     def on_call(self, call, process):
@@ -263,7 +265,7 @@ class SuspiciousIOControlCodes(Signature):
     evented = True
     ttps = ["T1067"]
 
-    filter_apinames = set(["DeviceIoControl", "NtDeviceIOControl"])
+    filter_apinames = set(["DeviceIoControl", "NtDeviceIoControlFile"])
 
     def __init__(self, *args, **kwargs):
         Signature.__init__(self, *args, **kwargs)
@@ -277,11 +279,11 @@ class SuspiciousIOControlCodes(Signature):
             0x00090020,  # FSCTL_DISMOUNT_VOLUME - Forces OS to drop handles for raw writing
             0x00090018,  # FSCTL_LOCK_VOLUME - Locks volume for exclusive raw access
             0x0056C00C,  # IOCTL_VOLUME_OFFLINE - Takes the volume offline
-            0x00222408,  # IOCTL_SCSI_MINIPORT - Direct SCSI commands
+            0x0004D008,  # IOCTL_SCSI_MINIPORT - Direct SCSI commands
             0x0004D004,  # IOCTL_SCSI_PASS_THROUGH - Direct SCSI hardware commands
             0x0004D014,  # IOCTL_SCSI_PASS_THROUGH_DIRECT - Direct SCSI memory mapping
-            0x0004B028,  # IOCTL_ATA_PASS_THROUGH - Direct ATA hardware commands
-            0x0004B02C,  # IOCTL_ATA_PASS_THROUGH_DIRECT - Direct ATA memory mapping
+            0x0004D02C,  # IOCTL_ATA_PASS_THROUGH - Direct ATA hardware commands
+            0x0004D030,  # IOCTL_ATA_PASS_THROUGH_DIRECT - Direct ATA memory mapping
             0x002D1400,  # IOCTL_STORAGE_MANAGE_DATA_SET_ATTRIBUTES - Can be used for raw manipulation
         }
 
