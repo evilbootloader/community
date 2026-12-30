@@ -332,7 +332,9 @@ class TransientKernelDriver(Signature):
     ttps = ["T1485", "T1014", "T1543.003"]
     mbcs = ["OB0010", "E1485"]
 
-    filter_apinames = set(["CreateServiceW", "StartServiceW", "DeleteService", "ControlService", "NtUnloadDriver"])
+    filter_apinames = set(
+        ["CreateServiceA", "CreateServiceW", "StartServiceA", "StartServiceW", "DeleteService", "ControlService", "NtUnloadDriver"]
+    )
 
     def __init__(self, *args, **kwargs):
         Signature.__init__(self, *args, **kwargs)
@@ -343,7 +345,7 @@ class TransientKernelDriver(Signature):
         self.deleted_drivers = set()
 
     def on_call(self, call, process):
-        if call["api"] == "CreateServiceW" and call["status"]:
+        if call["api"] in ("CreateServiceA", "CreateServiceW") and call["status"]:
             svc_type = self.get_argument(call, "ServiceType") or ""
             if svc_type in self.driver_service_types:
                 svc_name = (self.get_argument(call, "ServiceName") or "").lower()
@@ -351,7 +353,7 @@ class TransientKernelDriver(Signature):
                 if svc_name:
                     self.installed_drivers[svc_name] = binary
 
-        elif call["api"] == "StartServiceW" and call["status"]:
+        elif call["api"] in ("StartServiceA", "StartServiceW") and call["status"]:
             svc_name = (self.get_argument(call, "ServiceName") or "").lower()
             if svc_name in self.installed_drivers:
                 self.started_drivers.add(svc_name)
