@@ -229,6 +229,8 @@ class MassRansomNoteDrop(Signature):
         self.marked_calls = 0
         self.dropped_notes = {}
         self.note_keywords = ("readme", "read_me", "decrypt", "restore", "instructions", "recover")
+        # Names that ordinary programs give a different text in each directory
+        self.common_names = ("readme", "read_me", "instructions")
         self.extensions = (".txt", ".html", ".hta", ".rtf", ".url")
 
     def on_call(self, call, process):
@@ -255,6 +257,9 @@ class MassRansomNoteDrop(Signature):
             return
 
         dirname_lower = dirname.lower()
+        if any(kw in filename_lower for kw in self.common_names):
+            text = self.get_argument(call, "Buffer") or self.get_argument(call, "ExistingFileName") or ""
+            filename_lower = "%s (%s)" % (filename_lower, text[:200])
 
         if pid not in self.dropped_notes:
             self.dropped_notes[pid] = {}
