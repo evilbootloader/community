@@ -1,6 +1,12 @@
 from lib.cuckoo.common.abstracts import Signature
 
 
+def _installed(text):
+    """Whether the path that `text` begins with, in lower case, is where only an administrator can put a file."""
+    path = text.lstrip(' \t="').partition('"')[0]
+    return path.startswith(("c:\\program files\\", "c:\\program files (x86)\\")) and ".." not in path
+
+
 class LOLBAS_ExecuteBinaryViaPesterPSModule(Signature):
     name = "Execute_Binary_Via_PesterPSModule"
     description = "Attempts to execute a binary through a legitimate PowerShell Module (Pester)"
@@ -66,12 +72,13 @@ class LOLBAS_ExecuteBinaryVisualStudioLiveShare(Signature):
             lower = cmdline.lower()
             # False-Positives
             # REF: https://github.com/elastic/protections-artifacts/blob/main/behavior/rules/windows/defense_evasion_dll_execution_via_visual_studio_live_share.toml
-            if "--pipe" in lower and "visualstudio.com/" in lower:
-                return False
-
-            elif "vsls-agent.exe" in lower and "--agentExtensionPath" in lower:
+            # What that rule leaves out is the agent of an installed Visual Studio: told by where the
+            # extension is, as the rest of the command says what its author likes
+            if "vsls-agent" in lower and not all(_installed(rest) for rest in lower.split("--agentextensionpath")[1:]):
                 self.data.append({"command": cmdline})
                 return True
+
+        return False
 
 
 class LOLBAS_EvadeExecutionViaDeviceCredentialDeployment(Signature):
@@ -252,13 +259,8 @@ class LOLBAS_RegisterDLLViaOdbcconf(Signature):
         for cmdline in cmdlines:
             lower = cmdline.lower()
 
-            # Falses:
-            # REF: https://github.com/elastic/protections-artifacts/blob/main/behavior/rules/windows/defense_evasion_suspicious_imageload_via_odbc_driver_configuration_program.toml
-            if ("installmanager.exe" in lower and r"\\windows\\syswow64\\odbcconf.rsp" in lower) or (
-                "{configsysdsn" in lower and "sql server" in lower
-            ):
-                return False
-
+            # A command that only makes a data source of the SQL Server driver names no DLL:
+            # https://github.com/elastic/protections-artifacts/blob/main/behavior/rules/windows/defense_evasion_suspicious_imageload_via_odbc_driver_configuration_program.toml
             if "odbcconf" in lower and any(arg in lower for arg in ("-a", "-f", "/a", "/f")) and ".dll" in lower:
                 self.data.append({"command": cmdline})
                 return True
