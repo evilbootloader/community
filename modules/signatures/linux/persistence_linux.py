@@ -3,10 +3,12 @@
 # commands it ran (procmon). Paths are matched as the process named them,
 # made absolute against its working directory.
 
+import re
+
 from lib.cuckoo.common.abstracts import Signature  # noqa: F401  (CAPE's loader convention)
 from modules.signatures.drakvuf_utils import (
-    HOME, KernelSignature, PathSignature, FdTable, Programs, CHMOD_SERVICES, FS_IOC_SETFLAGS, any_match,
-    arg, compile_all, exec_info, label, name, ok, path_of, to_int, u32,
+    HOME, KernelSignature, PathSignature, FdTable, Programs, CHMOD_SERVICES, FS_IOC_SETFLAGS, O_CREAT, OPEN_SERVICES,
+    any_match, arg, compile_all, exec_info, label, name, ok, open_flags, path_of, to_int, u32,
 )
 
 # The programs a trojanized system binary is usually one of: the SSH
@@ -375,15 +377,24 @@ class PackageManagerSteered(KernelSignature):
 
 
 class SetuidSetgid(KernelSignature):
-    """chmod/fchmod/fchmodat that sets S_ISUID or S_ISGID; chmod +s and
-    setcap on the command line."""
+    """A file that gets S_ISUID or S_ISGID, from chmod or from the call that
+    makes it (open, creat, mknod), or a security.capability attribute; chmod
+    +s and setcap on the command line. Which capabilities the attribute has
+    is in the process's memory, not in the trace: of setcap its command line
+    says it, and cp and its like carry on what a file had. What a package
+    manager does is the package's (PathSignature)."""
 
     name = "linux_setuid_setgid"
     description = "Makes a program setuid or setgid, or gives it capabilities, to run with raised privileges"
     severity = 3
     categories = ["persistence", "privilege_escalation"]
     ttps = ["T1548", "T1548.001"]
-    filter_apinames = set(CHMOD_SERVICES) | FdTable.APIS | {"do_execveat_common"}
+    _XATTR = frozenset(("setxattr", "lsetxattr", "fsetxattr"))
+    _NODES = frozenset(("mknod", "mknodat"))
+    filter_apinames = set(CHMOD_SERVICES) | FdTable.APIS | _XATTR | _NODES | {"do_execveat_common"}
+    # setcap giving what packages give: to ping, to a web server, to a keyring
+    _ORDINARY_CAPS = re.compile(r"\S+(?:\s+-q)?\s+(?:cap_(?:net_raw|net_admin|net_bind_service|net_broadcast|ipc_lock|sys_nice|sys_time|"
+                                r"sys_resource|wake_alarm|perfmon|syslog),?)+(?:=|\+|=\+)[eip]+(?:\s+/\S+)+\s*")
     _COMMANDS = compile_all((r"chmod\s+(?:-\S+\s+)*(?:[ugoa]*\+[rwxX]*s|[2467][0-7]{3})\s",
                              r"setcap\s+.*cap_(?:setuid|setgid|sys_admin|dac_override|sys_ptrace|sys_module)",
                              r"install\s+.*-m\s*[2467][0-7]{3}\s"))
@@ -391,26 +402,46 @@ class SetuidSetgid(KernelSignature):
     def __init__(self, *args, **kwargs):
         KernelSignature.__init__(self, *args, **kwargs)
         self.fds = FdTable()
+        self.ordinary = set()   # pids whose last exec has a command line as _ORDINARY_CAPS
 
     def on_call(self, call, process):
         pid = process.get("process_id")
         self.fds.feed(call, pid)
+        programs = self.running(call, process)
         info = exec_info(call)
         if info is not None:
+            (self.ordinary.add if self._ORDINARY_CAPS.fullmatch(info["cmdline"]) else self.ordinary.discard)(pid)
             if any_match(self._COMMANDS, info["cmdline"]):
                 self.hit({"command": info["cmdline"], "process": label(process)})
             return None
-        if name(call) not in CHMOD_SERVICES or not ok(call):
+        service = name(call)
+        if not ok(call):
             return None
-        mode = to_int(arg(call, "mode"))
-        if mode is None or not mode & 0o6000:
+        if service in self._XATTR:
+            program = programs.name(pid)
+            if arg(call, "name") != "security.capability" or program in ("cp", "mv", "install", "rsync") \
+                    or program == "setcap" and pid in self.ordinary:
+                return None
+            given = {"attribute": "security.capability"}
+        elif service in CHMOD_SERVICES or service in self._NODES or service in OPEN_SERVICES and (open_flags(call) or 0) & O_CREAT:
+            mode = to_int(arg(call, "mode"))
+            # The kernel takes 16 bits of it. More, in a record that does not say where the call came from, is an
+            # engine's from before 2026-11-13: the address the call returns to
+            if mode is None or not mode & 0o6000 or mode >> 16 and not to_int(call.get("caller")):
+                return None
+            given = {"mode": oct(mode & 0o7777)}
+        else:
             return None
-        if name(call) == "fchmod":
-            entry = self.fds.get(pid, arg(call, "fd")) or {}
-            target = entry.get("path") or arg(call, "FileName")
+        if service in ("fchmod", "fsetxattr"):
+            target = (self.fds.get(pid, arg(call, "fd")) or {}).get("path") or arg(call, "FileName")
         else:
             target = path_of(call)
-        self.hit({"file": target, "mode": oct(mode & 0o7777), "process": label(process)})
+        manager = programs.manager(pid)
+        if manager is not None:
+            if target:
+                manager.held.setdefault(self.name, {})[target] = True
+            return None
+        self.hit({"file": target, **given, "process": label(process)})
         return None
 
 
