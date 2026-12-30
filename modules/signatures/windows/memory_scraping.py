@@ -15,6 +15,8 @@
 
 from lib.cuckoo.common.abstracts import Signature
 
+from modules.signatures.windows_memory import CRASH_REPORTERS, done, instance, named, target_of
+
 
 class ReadsMemoryRemoteProcess(Signature):
     name = "reads_memory_remote_process"
@@ -25,38 +27,29 @@ class ReadsMemoryRemoteProcess(Signature):
     minimum = "1.3"
     evented = True
 
-    filter_apinames = set(["ReadProcessMemory"])
+    filter_apinames = set(["ReadProcessMemory", "NtReadVirtualMemory"])
 
     def __init__(self, *args, **kwargs):
         Signature.__init__(self, *args, **kwargs)
-        self.ret = False
-        self.handles = []
-        self.sourcepids = []
-        self.targethandles = []
+        self.pairs = set()
 
     def on_call(self, call, process):
-        prochandle = self.get_argument(call, "ProcessHandle")
         # A real handle to the caller itself (OpenProcess on its own PID) is
         # not another process: the PID the handle is of, where the monitor
         # gives it, decides
-        if str(self.get_argument(call, "ProcessId")) == str(process["process_id"]):
+        target = target_of(self, call, process)
+        if target in (None, process["process_id"]) or not done(call) or self.is_installed_program(process, CRASH_REPORTERS):
             return
-        if prochandle not in ["0x00000000", "0x0000000000000000", "0xffffffff", "0xffffffffffffffff"]:
-            buf = self.get_argument(call, "Buffer")
-            if len(buf) > 0:
-                pname = process["process_name"].lower()
-                processid = process["process_id"]
-                if processid not in self.sourcepids and prochandle not in self.targethandles:
-                    self.data.append(
-                        {
-                            "read_memory": "Process %s with process ID %s read from the memory of process handle %s"
-                            % (pname, processid, prochandle)
-                        }
-                    )
-                    self.sourcepids.append(processid)
-                    self.targethandles.append(prochandle)
-                self.mark_call()
-                self.ret = True
+        pair = instance(process), target
+        if pair not in self.pairs:
+            self.pairs.add(pair)
+            self.data.append(
+                {
+                    "read_memory": "Process %s with process ID %s read from the memory of process %s"
+                    % (process["process_name"].lower(), process["process_id"], named(self, target))
+                }
+            )
+        self.mark_call()
 
     def on_complete(self):
-        return self.ret
+        return bool(self.pairs)
