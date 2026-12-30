@@ -22,21 +22,20 @@ from modules.signatures.utils import re
 # YOU MAY HAVE TO CUSTOMIZE THIS FOR YOUR ENV#
 #############################################
 white_list_re = (
-    r"C\\:\\Program Files(?:\s\\(x86\\))?\\Adobe\\Reader\\ \\d+\\.\\d+\\Reader\\AcroRd32\\.exe$",
-    r"C\\:\\Program Files(?:\s\\(x86\\))?\\Java\\jre\\d+\\bin\\j(?:avaw?|p2launcher)\\.exe$",
-    r"C\\:\\Program Files(?:\s\\(x86\\))?\\Microsoft SilverLight\\(?:\\d+\\.)+\\d\\agcp\\.exe$",
-    r"C\\:\\Windows\\System32\\ntvdm\\.exe$",
-    r"C\\:\\Windows\\System32\\svchost\\.exe$",
-    r"C\\:\\Program Files(?:\s\\(x86\\))?\\internet explorer\\iexplore\.exe$",
-    # remove this one at some point
-    r"C\\:\\Windows\\System32\\rundll32\\.exe$",
-    r"C\\:\\Windows\\System32\\drwtsn32\\.exe$",
-    r"C\\:\\Windows\\splwow64\\.exe$",
-    r"C\\:\\Program Files(?:\s\\(x86\\))?\\Common Files\\Microsoft Shared\\office1[1-6]\\off(?:lb|diag)\\.exe$",
-    r"C\\:\\Program Files(?:\s\\(x86\\))?\\Common Files\\Microsoft Shared\\dw\\dw(?:20)?\\.exe$",
-    r"C\\:\\Windows\\system32\\dwwin\\.exe$",
-    r"C\\:\\Windows\\system32\\WerFault\\.exe$",
-    r"C\\:\\Windows\\syswow64\\WerFault\\.exe$",
+    r"^C:\\Program Files(?:\s\(x86\))?\\Adobe\\Reader \d+\.\d+\\Reader\\AcroRd32\.exe$",
+    r"^C:\\Program Files(?:\s\(x86\))?\\Java\\jre\d+\\bin\\j(?:avaw?|p2launcher)\.exe$",
+    r"^C:\\Program Files(?:\s\(x86\))?\\Microsoft SilverLight\\(?:\d+\.)+\d\\agcp\.exe$",
+    r"^C:\\Windows\\System32\\ntvdm\.exe$",
+    r"^C:\\Program Files(?:\s\(x86\))?\\internet explorer\\iexplore\.exe$",
+    r"^C:\\Windows\\System32\\drwtsn32\.exe$",
+    r"^C:\\Windows\\splwow64\.exe$",
+    r"^C:\\Program Files(?:\s\(x86\))?\\Common Files\\Microsoft Shared\\office1[1-6]\\off(?:lb|diag)\.exe$",
+    r"^C:\\Program Files(?:\s\(x86\))?\\Common Files\\Microsoft Shared\\dw\\dw(?:20)?\.exe$",
+    r"^C:\\Windows\\system32\\dwwin\.exe$",
+    r"^C:\\Windows\\system32\\WerFault\.exe$",
+    r"^C:\\Windows\\syswow64\\WerFault\.exe$",
+    # What a Click-to-Run Office has below its own root and starts itself, but for the equation editor
+    r"^C:\\Program Files(?:\s\(x86\))?\\Microsoft Office\\root\\(?!.*\\EQNEDT32\.EXE$)",
 )
 
 
@@ -54,19 +53,19 @@ class MartiansOffice(Signature):
     def go_deeper(self, pdict, result=None):
         if result is None:
             result = []
-        result.append(pdict["module_path"].lower())
+        result.append((pdict["module_path"] or "").lower())
         for e in pdict["children"]:
             self.go_deeper(e, result)
         return result
 
-    def find_martians(self, ptree, pwlist):
+    def find_martians(self, ptree, pwlist, written=()):
         result = []
         if ptree["children"]:
             children = self.go_deeper(ptree)
             for child in children:
                 match_found = False
                 for entry in pwlist:
-                    if entry.search(child):
+                    if entry.search(child) and child not in written:
                         match_found = True
                 if not match_found:
                     result.append(child)
@@ -81,7 +80,7 @@ class MartiansOffice(Signature):
             return False
 
         self.office_paths_re = re.compile(
-            r"^[A-Z]\:\\Program Files(?:\s\(x86\))?\\Microsoft Office\\(?:Office1[1-5]\\)?(?:WINWORD|OUTLOOK|POWERPNT|EXCEL|WORDVIEW)\.EXE$",
+            r"^[A-Z]\:\\Program Files(?:\s\(x86\))?\\Microsoft Office\\(?:root\\)?(?:Office1[1-9]\\)?(?:WINWORD|OUTLOOK|POWERPNT|EXCEL|WORDVIEW)\.EXE$",
             re.I,
         )
 
@@ -95,17 +94,21 @@ class MartiansOffice(Signature):
         self.white_list_re_compiled.append(self.office_paths_re)
 
         # Sometimes if we get a service loaded we get out of order processes in tree need iterate over IE processes get the path of the initial monitored executable
+        # (or of sandboxd's own launch: Office is the child of its shell)
         self.initialpath = None
         processes = self.results["behavior"]["processtree"]
-        if len(processes):
-            for p in processes:
-                initialpath = p["module_path"].lower()
-                if initialpath and self.office_paths_re.match(initialpath) and "children" in p:
-                    self.martians = self.find_martians(p, self.white_list_re_compiled)
-                    if len(self.martians) > 0:
-                        for martian in self.martians:
-                            self.data.append({"office_martian": martian})
-                        return True
+        written = {path.lower() for path in self.results["behavior"].get("summary", {}).get("write_files") or []}
+        nodes = list(processes)
+        for p in nodes:
+            initialpath = (p["module_path"] or "").lower()
+            if not self.office_paths_re.match(initialpath):
+                nodes += p.get("children") or []
+            elif "children" in p:
+                self.martians = self.find_martians(p, self.white_list_re_compiled, written)
+                if len(self.martians) > 0:
+                    for martian in self.martians:
+                        self.data.append({"office_martian": martian})
+                    return True
 
         # Also check COM-logical children: processes whose com_logical_parent_pid
         # points to an Office process (LethalHTA / DCOM broker pattern).

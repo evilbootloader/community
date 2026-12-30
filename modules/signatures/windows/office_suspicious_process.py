@@ -15,6 +15,8 @@
 
 from lib.cuckoo.common.abstracts import Signature
 
+from modules.signatures.windows.windows_utilities import programs
+
 
 class OfficeSuspiciousProcesses(Signature):
     name = "office_suspicious_processes"
@@ -33,30 +35,26 @@ class OfficeSuspiciousProcesses(Signature):
 
     def __init__(self, *args, **kwargs):
         Signature.__init__(self, *args, **kwargs)
-        self.officeprocs = ["winword", "excel.exe", "powerpnt.exe"]
+        self.officeprocs = ["winword.exe", "excel.exe", "powerpnt.exe"]
         self.suspiciousprocs = ["msbuild.exe", "cmd.exe", "wscript.exe", "cscript.exe", "powershell.exe", "csc.exe", "msdt.exe"]
         self.mastertrigger = False
         self.secondarytrigger = False
 
     def on_call(self, call, process):
         processname = process["process_name"].lower()
-        if processname in self.officeprocs:
-            cmdline = self.get_argument(call, "CommandLine")
-            if cmdline:
-                for proc in self.suspiciousprocs:
-                    if proc in cmdline:
-                        self.mastertrigger = True
-                        if self.pid:
-                            self.mark_call()
+        started = {name + ".exe" for name in programs(self.get_argument(call, "CommandLine") or "")}
+        # The file that runs, whatever the command says
+        started.add((self.get_argument(call, "ImagePathName") or self.get_argument(call, "ApplicationName") or "").lower().rpartition("\\")[2])
+        if not started.isdisjoint(self.suspiciousprocs):
+            if processname in self.officeprocs:
+                self.mastertrigger = True
+                if self.pid:
+                    self.mark_call()
 
-        if processname in self.suspiciousprocs:
-            cmdline = self.get_argument(call, "CommandLine")
-            if cmdline:
-                for proc in self.suspiciousprocs:
-                    if proc in cmdline:
-                        self.secondarytrigger = True
-                        if self.pid:
-                            self.mark_call()
+            if processname in self.suspiciousprocs:
+                self.secondarytrigger = True
+                if self.pid:
+                    self.mark_call()
 
     def on_complete(self):
         if self.results["info"]["package"] in ["doc", "xls", "ppt"]:
