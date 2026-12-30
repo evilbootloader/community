@@ -30,7 +30,8 @@ class CryptGenKey(Signature):
 
     def __init__(self, *args, **kwargs):
         Signature.__init__(self, *args, **kwargs)
-        self.process_safelist = ["powershell.exe", "winword.exe", "powerpnt.exe", "excel.exe"]
+        # Not powershell.exe: what it does is what the script says
+        self.process_safelist = ["winword.exe", "powerpnt.exe", "excel.exe"]
 
     def on_call(self, _, process):
         if self.is_installed_program(process, self.process_safelist):

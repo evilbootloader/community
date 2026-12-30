@@ -50,7 +50,6 @@ class SetsAutoconfigURL(Signature):
             "chrome.exe",
             "firefox.exe",
             "iexplore.exe",
-            "java.exe",
             "outlook.exe",
         ]
 
