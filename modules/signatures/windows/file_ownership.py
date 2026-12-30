@@ -164,25 +164,47 @@ class PerFileAclTokenCheck(Signature):
     ttps = ["T1485", "T1069"]
     mbcs = ["OB0010", "E1485"]
 
-    filter_apinames = set(["NtQueryInformationToken"])
+    filter_apinames = set(["NtQueryInformationToken", "NtOpenFile", "NtCreateFile"])
+    # The kernel's side: no hook of the list is on NtQueryInformationToken
+    kernel_calls = True
+    # TokenUser and TokenGroups, what an access check is made with
+    watched_classes = {1, 2}
 
     def __init__(self, *args, **kwargs):
         Signature.__init__(self, *args, **kwargs)
-        self.watched_classes = {"5", "6"}
         self.threshold = 100
-        self.count = 0
+        # (process, thread) -> the file it opened last, and which of the classes it asked for since
+        self.opened = {}
+        # process -> the files after which it asked for both before it opened another
+        self.checked = {}
 
+    # Not how often the token is asked for: any program asks some hundred times. In twelve recordings of
+    # ordinary programs none did it for more than 8 of the up to 859 files it opened
     def on_call(self, call, process):
-        if not call["status"]:
+        thread = (process["process_id"], call["thread_id"])
+        if call["syscall"] != "NtQueryInformationToken":
+            name = (self.get_argument(call, "FileName") or "").lower()
+            if name and name != self.opened.get(thread, ("",))[0]:
+                self.opened[thread] = (name, set())
             return None
-        cls = self.get_argument(call, "TokenInformationClass") or ""
-        if cls in self.watched_classes:
-            self.count += 1
-            if self.count == self.threshold:
-                self.mark_call()
+        if not call["status"] or thread not in self.opened:
+            return None
+        try:
+            cls = int(str(self.get_argument(call, "TokenInformationClass")), 0)
+        except ValueError:
+            return None
+        name, asked = self.opened[thread]
+        if cls in self.watched_classes and cls not in asked:
+            asked.add(cls)
+            if asked == self.watched_classes:
+                files = self.checked.setdefault(process["process_id"], set())
+                files.add(name)
+                if len(files) == self.threshold:
+                    self.mark_call()
 
     def on_complete(self):
-        if self.count >= self.threshold:
-            self.data.append({"token_query_count": self.count, "indicates": "per-file permission evaluation on large file set"})
+        most = max(map(len, self.checked.values()), default=0)
+        if most >= self.threshold:
+            self.data.append({"files_with_a_token_query": most, "indicates": "per-file permission evaluation on large file set"})
             return True
         return False
