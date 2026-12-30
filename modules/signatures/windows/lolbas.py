@@ -28,7 +28,8 @@ class LOLBAS_ExecuteBinaryViaPesterPSModule(Signature):
         cmdlines = self.results.get("behavior", {}).get("summary", {}).get("executed_commands", [])
         for cmdline in cmdlines:
             lower = cmdline.lower()
-            if "pester" in lower and not "http" in lower:
+            # (Invoke-Pester runs the tests of a developer)
+            if "pester.bat" in lower:
                 self.data.append({"command": cmdline})
                 return True
 
@@ -168,7 +169,7 @@ class LOLBAS_EvadeExecutionViaASPNetCompiler(Signature):
         cmdlines = self.results.get("behavior", {}).get("summary", {}).get("executed_commands", [])
         for cmdline in cmdlines:
             lower = cmdline.lower()
-            if "aspnet_compiler.exe" in lower and "-v" in lower and "-f" in lower and "-u" in lower and not "-d" in lower:
+            if "aspnet_compiler" in lower and {"-v", "-f", "-u"} <= {word.replace("/", "-") for word in lower.split()}:
                 self.data.append({"command": cmdline})
                 return True
         return False
@@ -192,10 +193,11 @@ class LOLBAS_EvadeExecutionViaIntelGFXDownloadWrapper(Signature):
         cmdlines = self.results.get("behavior", {}).get("summary", {}).get("executed_commands", [])
         for cmdline in cmdlines:
             lower = cmdline.lower()
-            if "gfxdownloadwrapper.exe" in lower and (
+            # (its own server, where that is the only address in the command)
+            if "gfxdownloadwrapper" in lower and (
                 "run" in lower
                 and any(arg in lower for arg in ("0", "2"))
-                or ("http" in lower and not "https://gameplayapi.intel.com" in lower)
+                or lower.count("http") > lower.count("https://gameplayapi.intel.com/")
             ):
                 self.data.append({"command": cmdline})
                 return True
@@ -240,9 +242,9 @@ class LOLBAS_RegisterDLLViaMSIEXEC(Signature):
             lower = cmdline.lower()
             if (
                 "msiexec" in lower
-                and any(arg in lower for arg in ("/z", "/y", "-y", "-z"))
                 and ".dll" in lower
-                and not any(arg in lower for arg in ("\\Program Files\\", "\\Program Files %(x86%)\\"))
+                # An installer registers what it has put among the programs
+                and any(not _installed(rest) for option in (" /z", " /y", " -y", " -z") for rest in lower.split(option)[1:])
             ):
                 self.data.append({"command": cmdline})
                 return True
@@ -310,9 +312,7 @@ class LOLBAS_ExecuteBinaryViaScriptRunner(Signature):
         for cmdline in cmdlines:
             lower = cmdline.lower()
 
-            # Exclude conhost.exe (False-postive):
-            # REF: https://github.com/elastic/protections-artifacts/blob/main/behavior/rules/windows/defense_evasion_system_binary_proxy_execution_via_scriptrunner.toml
-            if "scriptrunner" in lower and "-appvscript" in lower and not ("conhost" in lower and "0xffffffff" in lower):
+            if "scriptrunner" in lower and "-appvscript" in lower:
                 self.data.append({"command": cmdline})
                 return True
         return False
@@ -363,12 +363,10 @@ class LOLBAS_PerformMaliciousActivitiesViaHeadlessBrowser(Signature):
             lower = cmdline.lower()
 
             # I have tried it on other browsers
-            if any(
-                process in lower
-                for process in ("chrome.exe", "msedge.exe", "brave.exe", "browser.exe", "dragon.exe", "vivaldi.exe")
-            ) and (
+            browsers = ("chrome.exe", "msedge.exe", "brave.exe", "browser.exe", "dragon.exe", "vivaldi.exe")
+            if (any(process in lower for process in browsers) or _program(lower) + ".exe" in browsers) and (
                 any(spawn in lower for spawn in ("cmd", "powershell", "wscript", "cscript"))
-                or ("headless" in lower and "http" in lower and not "http://localhost/allure#graph" in lower)
+                or ("headless" in lower and lower.count("http") > lower.count("http://localhost/allure#graph"))
             ):
                 self.data.append({"command": cmdline})
                 return True
@@ -390,11 +388,14 @@ class LOLBAS_ExecuteBinaryViaRunExeHelperUtility(Signature):
 
     filter_apinames = set(["CreateProcessInternalW"])
 
+    def __init__(self, *args, **kwargs):
+        Signature.__init__(self, *args, **kwargs)
+        self.ordinary = set()  # commands that Windows' own tools gave it
+
     def on_call(self, call, process):
         # Checking parent process for false positives.
         if (
-            process["process_name"].lower()
-            in [
+            self.is_installed_program(process, [
                 "conhost.exe",
                 "powercfg.exe",
                 "wevtutil.exe",
@@ -406,19 +407,20 @@ class LOLBAS_ExecuteBinaryViaRunExeHelperUtility(Signature):
                 "dxdiag.exe",
                 "logman.exe",
                 "licensingdiag.exe",
-            ]
+            ])
             and call["api"] == "CreateProcessInternalW"
         ):
-            cmdline = self.get_argument(call, "CommandLine")
-            lower = cmdline.lower()
-            if "runexehelper.exe" in lower:
-                return False
+            cmdline = (self.get_argument(call, "CommandLine") or "").strip()
+            if "runexehelper" in cmdline.lower():
+                self.ordinary.add(cmdline)
 
     def on_complete(self):
         cmdlines = self.results.get("behavior", {}).get("summary", {}).get("executed_commands", [])
         for cmdline in cmdlines:
             lower = cmdline.lower()
-            if "runexehelper.exe" in lower and lower.endswith(".exe"):
+            helped = lower.partition("runexehelper")[2].removeprefix(".exe")
+            # (the summary can have the program's path in front of the command)
+            if ".exe" in helped and not cmdline.endswith(tuple(self.ordinary)):
                 self.data.append({"command": cmdline})
                 return True
         return False
@@ -439,7 +441,7 @@ class LOLBAS_ExecuteBinaryViaTTDinject(Signature):
         cmdlines = self.results.get("behavior", {}).get("summary", {}).get("executed_commands", [])
         for cmdline in cmdlines:
             lower = cmdline.lower()
-            if "ttdinject.exe" in lower and "/launch" in lower and not "\\ttdinject.exe" in lower:
+            if "ttdinject" in lower and "/launch" in lower:
                 self.data.append({"command": cmdline})
                 return True
 
@@ -464,9 +466,8 @@ class LOLBAS_ExecuteBinaryViaAppVLP(Signature):
         cmdlines = self.results.get("behavior", {}).get("summary", {}).get("executed_commands", [])
         for cmdline in cmdlines:
             lower = cmdline.lower()
-            if "appvlp.exe" in lower and not (
-                "\\program files\\" in lower or "\\program files (x86)\\" in lower or "rundll32.exe" in lower
-            ):
+            # Office starts its own programs with it: told by the path it is given, for it is an installed program itself
+            if "appvlp" in lower and not _installed(lower.partition("appvlp")[2].removeprefix(".exe")):
                 self.data.append({"command": cmdline})
                 return True
 
@@ -589,7 +590,7 @@ class LOLBAS_ExecuteBinaryViaPcalua(Signature):
         cmdlines = self.results.get("behavior", {}).get("summary", {}).get("executed_commands", [])
         for cmdline in cmdlines:
             lower = cmdline.lower()
-            if "pcalua.exe" in lower and "-a" in lower and not "-d" in lower:
+            if "pcalua" in lower and "-a" in lower:
                 self.data.append({"command": cmdline})
                 return True
 
